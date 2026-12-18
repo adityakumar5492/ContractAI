@@ -112,6 +112,38 @@ const markDeliveryFailure = async (
 const sendError = (res, status, message) =>
   res.status(status).json({ success: false, message });
 
+const maskEmail = (email) => {
+  const [localPart, domain] = String(email || "").split("@");
+  if (!localPart || !domain) return "[invalid-email]";
+  return `${localPart.slice(0, 1)}***@${domain}`;
+};
+
+const logEmailConfigurationFailure = (error, context) => {
+  console.error("Reviewer invitation email is not configured", {
+    ...context,
+    missingVariables: error?.missingVariables || [],
+  });
+};
+
+const logEmailDeliveryFailure = (error, { companyId, invitationId, email }) => {
+  console.error("Reviewer invitation email delivery failed", {
+    companyId,
+    invitationId,
+    recipient: maskEmail(email),
+    resendStatusCode: error?.statusCode,
+    resendError: error?.providerError,
+    networkError: error?.networkError,
+  });
+};
+
+const deliveryFailureStatus = (error) =>
+  error?.networkError ? 503 : 502;
+
+const deliveryFailureMessage = (error) =>
+  error?.networkError
+    ? "The email provider could not be reached. The invitation was revoked; create a new invitation to try again."
+    : "The email provider rejected the invitation. The invitation was revoked; create a new invitation to try again.";
+
 export const createReviewerInvitation = async (req, res, next) => {
   const validation = createInvitationSchema.safeParse(req.body ?? {});
 
@@ -122,7 +154,8 @@ export const createReviewerInvitation = async (req, res, next) => {
   const email = validation.data.email;
   try {
     emailService.assertConfigured();
-  } catch {
+  } catch (error) {
+    logEmailConfigurationFailure(error, { companyId: req.companyId });
     return sendError(res, 503, "Reviewer invitation email delivery is not configured");
   }
 
@@ -257,19 +290,30 @@ export const createReviewerInvitation = async (req, res, next) => {
         token,
         expiresAt: invitation.expires_at,
       });
-    } catch {
-      await markDeliveryFailure(client, {
+    } catch (error) {
+      logEmailDeliveryFailure(error, {
         companyId: req.companyId,
-        userId: req.userId,
         invitationId: invitation.id,
         email: invitation.invited_email,
-        tokenHash,
       });
-      return sendError(
-        res,
-        502,
-        "Invitation email could not be delivered. The invitation was revoked; create a new invitation to try again.",
-      );
+      try {
+        await markDeliveryFailure(client, {
+          companyId: req.companyId,
+          userId: req.userId,
+          invitationId: invitation.id,
+          email: invitation.invited_email,
+          tokenHash,
+        });
+      } catch (recordError) {
+        console.error("Could not revoke invitation after email delivery failure", {
+          companyId: req.companyId,
+          invitationId: invitation.id,
+          errorCode: recordError?.code,
+          errorName: recordError?.name,
+        });
+        return sendError(res, 500, "Invitation delivery failed and its status could not be updated. Contact support before retrying.");
+      }
+      return sendError(res, deliveryFailureStatus(error), deliveryFailureMessage(error));
     }
 
     return res.status(201).json({
@@ -614,7 +658,8 @@ export const resendReviewerInvitation = async (req, res, next) => {
 
   try {
     emailService.assertConfigured();
-  } catch {
+  } catch (error) {
+    logEmailConfigurationFailure(error, { companyId: req.companyId, invitationId: id });
     return sendError(res, 503, "Reviewer invitation email delivery is not configured");
   }
 
@@ -723,19 +768,30 @@ export const resendReviewerInvitation = async (req, res, next) => {
         token,
         expiresAt: invitation.expires_at,
       });
-    } catch {
-      await markDeliveryFailure(client, {
+    } catch (error) {
+      logEmailDeliveryFailure(error, {
         companyId: req.companyId,
-        userId: req.userId,
         invitationId: invitation.id,
         email: invitation.invited_email,
-        tokenHash,
       });
-      return sendError(
-        res,
-        502,
-        "Invitation email could not be delivered. The invitation was revoked; create a new invitation to try again.",
-      );
+      try {
+        await markDeliveryFailure(client, {
+          companyId: req.companyId,
+          userId: req.userId,
+          invitationId: invitation.id,
+          email: invitation.invited_email,
+          tokenHash,
+        });
+      } catch (recordError) {
+        console.error("Could not revoke invitation after email delivery failure", {
+          companyId: req.companyId,
+          invitationId: invitation.id,
+          errorCode: recordError?.code,
+          errorName: recordError?.name,
+        });
+        return sendError(res, 500, "Invitation delivery failed and its status could not be updated. Contact support before retrying.");
+      }
+      return sendError(res, deliveryFailureStatus(error), deliveryFailureMessage(error));
     }
 
     return res.status(200).json({

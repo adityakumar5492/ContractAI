@@ -1,14 +1,18 @@
 class EmailConfigurationError extends Error {
-  constructor() {
+  constructor(missingVariables = []) {
     super("Reviewer invitation email delivery is not configured");
     this.name = "EmailConfigurationError";
+    this.missingVariables = missingVariables;
   }
 }
 
 class EmailDeliveryError extends Error {
-  constructor() {
+  constructor({ statusCode, providerError, networkError } = {}) {
     super("Reviewer invitation email delivery failed");
     this.name = "EmailDeliveryError";
+    this.statusCode = statusCode;
+    this.providerError = providerError;
+    this.networkError = networkError;
   }
 }
 
@@ -19,22 +23,27 @@ const getEmailConfiguration = () => {
       ? ""
       : process.env.CLIENT_URL || "http://localhost:5173");
 
-  if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM || !appUrl) {
-    throw new EmailConfigurationError();
+  const missingVariables = [
+    !process.env.RESEND_API_KEY && "RESEND_API_KEY",
+    !process.env.EMAIL_FROM && "EMAIL_FROM",
+    !appUrl && "APP_URL",
+  ].filter(Boolean);
+  if (missingVariables.length > 0) {
+    throw new EmailConfigurationError(missingVariables);
   }
 
   let parsedAppUrl;
   try {
     parsedAppUrl = new URL(appUrl);
   } catch {
-    throw new EmailConfigurationError();
+    throw new EmailConfigurationError(["APP_URL"]);
   }
 
   if (
     process.env.NODE_ENV === "production" &&
     parsedAppUrl.protocol !== "https:"
   ) {
-    throw new EmailConfigurationError();
+    throw new EmailConfigurationError(["APP_URL"]);
   }
 
   return {
@@ -109,12 +118,39 @@ const sendReviewerInvitationEmail = async ({
       }),
       signal: AbortSignal.timeout(10000),
     });
-  } catch {
-    throw new EmailDeliveryError();
+  } catch (error) {
+    const networkMessage = String(
+      error?.message || "Network request failed",
+    )
+      .replaceAll(config.apiKey, "[REDACTED]")
+      .replaceAll(token, "[REDACTED]");
+    throw new EmailDeliveryError({
+      networkError: {
+        name: error?.name || "Error",
+        code: error?.code || error?.cause?.code,
+        message: networkMessage.slice(0, 300),
+      },
+    });
   }
 
   if (!response.ok) {
-    throw new EmailDeliveryError();
+    let providerError;
+    try {
+      const body = await response.json();
+      providerError = JSON.stringify(body).slice(0, 2000);
+    } catch {
+      try {
+        providerError = (await response.text()).slice(0, 2000);
+      } catch {
+        providerError = "Resend returned a non-success response without a readable body";
+      }
+    }
+    // Guard against a provider or proxy echoing any secret in its diagnostic body.
+    providerError = providerError
+      .replaceAll(config.apiKey, "[REDACTED]")
+      .replaceAll(token, "[REDACTED]")
+      .replaceAll(to, "[REDACTED_RECIPIENT]");
+    throw new EmailDeliveryError({ statusCode: response.status, providerError });
   }
 };
 
@@ -124,3 +160,4 @@ export const emailService = {
 };
 
 export { EmailConfigurationError };
+export { EmailDeliveryError };

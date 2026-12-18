@@ -372,7 +372,13 @@ function getSafeInvitationError(error, action) {
     return "This invitation has expired. The list has been refreshed.";
   }
   if (status === 503) {
+    if (serverMessage.includes("could not be reached")) {
+      return "The email provider could not be reached. The failed invitation was revoked; try sending it again.";
+    }
     return "Invitation email delivery is not configured. Contact your administrator.";
+  }
+  if (status === 502 && serverMessage.includes("email provider rejected")) {
+    return "The email provider rejected the invitation. The failed invitation was revoked; check server logs and try again.";
   }
   if (status >= 500) {
     return `ContractAI couldn't ${action} right now. Please try again.`;

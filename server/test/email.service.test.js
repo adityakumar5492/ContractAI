@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { emailService } from "../src/services/email.service.js";
+import {
+  EmailDeliveryError,
+  emailService,
+} from "../src/services/email.service.js";
 
 const configKeys = [
   "APP_URL",
@@ -89,4 +92,63 @@ test("mailer sends invitation content through the provider without logging it", 
   assert.match(body.text, /expires on/);
   assert.match(body.text, /#token=secure-token-value/);
   assert.match(body.html, /Accept your invitation/);
+});
+
+test("mailer preserves Resend status and safe error body for server diagnostics", async (t) => {
+  withEnvironment(t, {
+    APP_URL: "https://contractai.example.test",
+    EMAIL_FROM: "ContractAI <invites@example.test>",
+    RESEND_API_KEY: "test-key-not-used",
+    NODE_ENV: "production",
+  });
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: false,
+    status: 403,
+    json: async () => ({ name: "validation_error", message: "domain not verified" }),
+  }));
+
+  await assert.rejects(
+    emailService.sendReviewerInvitationEmail({
+      to: "reviewer@example.test",
+      companyName: "Example Company",
+      token: "secret-invitation-token",
+      expiresAt: new Date("2030-01-08T12:00:00.000Z"),
+    }),
+    (error) => {
+      assert.ok(error instanceof EmailDeliveryError);
+      assert.equal(error.statusCode, 403);
+      assert.match(error.providerError, /domain not verified/);
+      assert.equal(error.providerError.includes("secret-invitation-token"), false);
+      return true;
+    },
+  );
+});
+
+test("mailer reports network failures without exposing invitation content", async (t) => {
+  withEnvironment(t, {
+    APP_URL: "https://contractai.example.test",
+    EMAIL_FROM: "ContractAI <invites@example.test>",
+    RESEND_API_KEY: "test-key-not-used",
+    NODE_ENV: "production",
+  });
+  t.mock.method(globalThis, "fetch", async () => {
+    const error = new Error("network unavailable");
+    error.code = "ECONNRESET";
+    throw error;
+  });
+
+  await assert.rejects(
+    emailService.sendReviewerInvitationEmail({
+      to: "reviewer@example.test",
+      companyName: "Example Company",
+      token: "secret-invitation-token",
+      expiresAt: new Date("2030-01-08T12:00:00.000Z"),
+    }),
+    (error) => {
+      assert.ok(error instanceof EmailDeliveryError);
+      assert.equal(error.networkError.code, "ECONNRESET");
+      assert.equal(JSON.stringify(error).includes("secret-invitation-token"), false);
+      return true;
+    },
+  );
 });
