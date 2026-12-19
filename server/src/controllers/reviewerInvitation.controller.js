@@ -126,23 +126,29 @@ const logEmailConfigurationFailure = (error, context) => {
 };
 
 const logEmailDeliveryFailure = (error, { companyId, invitationId, email }) => {
+  const deliveryError = error || {};
   console.error("Reviewer invitation email delivery failed", {
     companyId,
     invitationId,
     recipient: maskEmail(email),
-    resendStatusCode: error?.statusCode,
-    resendError: error?.providerError,
-    networkError: error?.networkError,
+    deliveryCategory: deliveryError.category,
+    providerStatusCode: deliveryError.statusCode,
+    deliveryCode: deliveryError.code,
   });
 };
 
 const deliveryFailureStatus = (error) =>
-  error?.networkError ? 503 : 502;
+  ["network", "timeout", "rate_limit"].includes(error?.category) ? 503 : 502;
 
-const deliveryFailureMessage = (error) =>
-  error?.networkError
-    ? "The email provider could not be reached. The invitation was revoked; create a new invitation to try again."
-    : "The email provider rejected the invitation. The invitation was revoked; create a new invitation to try again.";
+const deliveryFailureMessage = (error) => {
+  if (["network", "timeout"].includes(error?.category)) {
+    return "The email service could not be reached. The invitation was revoked; create a new invitation to try again.";
+  }
+  if (error?.category === "rate_limit") {
+    return "The email service is temporarily rate limited. The invitation was revoked; create a new invitation to try again.";
+  }
+  return "The email service rejected the invitation. The invitation was revoked; create a new invitation to try again.";
+};
 
 export const createReviewerInvitation = async (req, res, next) => {
   const validation = createInvitationSchema.safeParse(req.body ?? {});

@@ -1,3 +1,6 @@
+const BREVO_EMAIL_ENDPOINT = "https://api.brevo.com/v3/smtp/email";
+const REQUEST_TIMEOUT_MS = 10_000;
+
 class EmailConfigurationError extends Error {
   constructor(missingVariables = []) {
     super("Reviewer invitation email delivery is not configured");
@@ -7,63 +10,36 @@ class EmailConfigurationError extends Error {
 }
 
 class EmailDeliveryError extends Error {
-  constructor({ statusCode, providerError, networkError } = {}) {
+  constructor({ category, statusCode, code } = {}) {
     super("Reviewer invitation email delivery failed");
     this.name = "EmailDeliveryError";
+    this.category = category || "provider";
     this.statusCode = statusCode;
-    this.providerError = providerError;
-    this.networkError = networkError;
+    this.code = code;
   }
 }
 
 const getEmailConfiguration = () => {
-  const appUrl =
-    process.env.APP_URL ||
-    (process.env.NODE_ENV === "production"
-      ? ""
-      : process.env.CLIENT_URL || "http://localhost:5173");
-
+  const appUrl = process.env.APP_URL ||
+    (process.env.NODE_ENV === "production" ? "" : process.env.CLIENT_URL || "http://localhost:5173");
   const missingVariables = [
-    !process.env.RESEND_API_KEY && "RESEND_API_KEY",
+    !process.env.BREVO_API_KEY && "BREVO_API_KEY",
     !process.env.EMAIL_FROM && "EMAIL_FROM",
     !appUrl && "APP_URL",
   ].filter(Boolean);
-  if (missingVariables.length > 0) {
-    throw new EmailConfigurationError(missingVariables);
-  }
+  if (missingVariables.length) throw new EmailConfigurationError(missingVariables);
 
   let parsedAppUrl;
-  try {
-    parsedAppUrl = new URL(appUrl);
-  } catch {
+  try { parsedAppUrl = new URL(appUrl); } catch { throw new EmailConfigurationError(["APP_URL"]); }
+  if (process.env.NODE_ENV === "production" && parsedAppUrl.protocol !== "https:") {
     throw new EmailConfigurationError(["APP_URL"]);
   }
-
-  if (
-    process.env.NODE_ENV === "production" &&
-    parsedAppUrl.protocol !== "https:"
-  ) {
-    throw new EmailConfigurationError(["APP_URL"]);
-  }
-
-  return {
-    apiKey: process.env.RESEND_API_KEY,
-    from: process.env.EMAIL_FROM,
-    appUrl: parsedAppUrl,
-  };
+  return { apiKey: process.env.BREVO_API_KEY, from: process.env.EMAIL_FROM, appUrl: parsedAppUrl };
 };
 
-const escapeHtml = (value) =>
-  String(value ?? "").replace(/[&<>"']/g, (character) => {
-    const entities = {
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;",
-    };
-    return entities[character];
-  });
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[character]));
 
 const buildInvitationUrl = (appUrl, token) => {
   const invitationUrl = new URL("/accept-reviewer-invitation", appUrl);
@@ -71,16 +47,21 @@ const buildInvitationUrl = (appUrl, token) => {
   return invitationUrl.toString();
 };
 
-const assertConfigured = () => {
-  getEmailConfiguration();
+const assertConfigured = () => { getEmailConfiguration(); };
+
+const classifyStatus = (status) => {
+  if (status === 401 || status === 403) return "authentication";
+  if (status === 400 || status === 404 || status === 422) return "invalid_request";
+  if (status === 429) return "rate_limit";
+  return "provider";
 };
 
-const sendReviewerInvitationEmail = async ({
-  to,
-  companyName,
-  token,
-  expiresAt,
-}) => {
+const parseSender = (from) => {
+  const match = String(from).match(/^\s*(.*?)\s*<([^<>]+)>\s*$/);
+  return match ? { name: match[1], email: match[2] } : { email: from };
+};
+
+const sendReviewerInvitationEmail = async ({ to, companyName, token, expiresAt }) => {
   const config = getEmailConfiguration();
   const invitationUrl = buildInvitationUrl(config.appUrl, token);
   const safeCompanyName = escapeHtml(companyName || "your company");
@@ -88,10 +69,7 @@ const sendReviewerInvitationEmail = async ({
   const subject = `You're invited to review contracts for ${companyName || "your company"}`;
   const text = [
     `You have been invited to join ${companyName || "your company"} on ContractAI as a contract reviewer.`,
-    "",
-    `Accept the invitation: ${invitationUrl}`,
-    `This invitation expires on ${expiration}.`,
-    "",
+    "", `Accept the invitation: ${invitationUrl}`, `This invitation expires on ${expiration}.`, "",
     "If you were not expecting this invitation, you can ignore this email.",
   ].join("\n");
   const html = `
@@ -101,63 +79,27 @@ const sendReviewerInvitationEmail = async ({
     <p>If you were not expecting this invitation, you can ignore this email.</p>
   `;
 
-  let response;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${config.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: config.from,
-        to: [to],
-        subject,
-        html,
-        text,
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
-  } catch (error) {
-    const networkMessage = String(
-      error?.message || "Network request failed",
-    )
-      .replaceAll(config.apiKey, "[REDACTED]")
-      .replaceAll(token, "[REDACTED]");
-    throw new EmailDeliveryError({
-      networkError: {
-        name: error?.name || "Error",
-        code: error?.code || error?.cause?.code,
-        message: networkMessage.slice(0, 300),
-      },
-    });
-  }
-
-  if (!response.ok) {
-    let providerError;
+    let response;
     try {
-      const body = await response.json();
-      providerError = JSON.stringify(body).slice(0, 2000);
-    } catch {
-      try {
-        providerError = (await response.text()).slice(0, 2000);
-      } catch {
-        providerError = "Resend returned a non-success response without a readable body";
-      }
+      response = await fetch(BREVO_EMAIL_ENDPOINT, {
+        method: "POST",
+        headers: { "api-key": config.apiKey, "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ sender: parseSender(config.from), to: [{ email: to }], subject, htmlContent: html, textContent: text }),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      throw new EmailDeliveryError({ category: error?.name === "AbortError" ? "timeout" : "network", code: error?.name === "AbortError" ? "ETIMEDOUT" : "NETWORK_ERROR" });
     }
-    // Guard against a provider or proxy echoing any secret in its diagnostic body.
-    providerError = providerError
-      .replaceAll(config.apiKey, "[REDACTED]")
-      .replaceAll(token, "[REDACTED]")
-      .replaceAll(to, "[REDACTED_RECIPIENT]");
-    throw new EmailDeliveryError({ statusCode: response.status, providerError });
+    if (!response.ok) {
+      throw new EmailDeliveryError({ category: classifyStatus(response.status), statusCode: response.status });
+    }
+  } finally {
+    clearTimeout(timeout);
   }
 };
 
-export const emailService = {
-  assertConfigured,
-  sendReviewerInvitationEmail,
-};
-
-export { EmailConfigurationError };
-export { EmailDeliveryError };
+export const emailService = { assertConfigured, sendReviewerInvitationEmail };
+export { EmailConfigurationError, EmailDeliveryError };
