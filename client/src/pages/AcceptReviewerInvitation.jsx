@@ -1,17 +1,21 @@
-import { SignIn, useAuth } from "@clerk/react";
+import { SignIn, useAuth, useClerk } from "@clerk/react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import api from "../services/api";
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const PENDING_INVITATION_TOKEN_KEY = "contractai.pendingReviewerInvitationToken";
 
 const readInvitationToken = () => {
   const hash = window.location.hash;
   const token = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash)
     .get("token");
 
-  return token && TOKEN_PATTERN.test(token) ? token : null;
+  if (token && TOKEN_PATTERN.test(token)) return token;
+
+  const savedToken = window.sessionStorage.getItem(PENDING_INVITATION_TOKEN_KEY);
+  return savedToken && TOKEN_PATTERN.test(savedToken) ? savedToken : null;
 };
 
 const clearTokenFromUrl = () => {
@@ -86,18 +90,28 @@ function InvitationMessage({ title, message, children }) {
 
 export default function AcceptReviewerInvitation() {
   const { isLoaded, isSignedIn, getToken } = useAuth();
+  const { signOut } = useClerk();
   const navigate = useNavigate();
   const [token] = useState(readInvitationToken);
   const [tokenReady, setTokenReady] = useState(false);
   const [view, setView] = useState({ status: "reading", message: "" });
   const [retryKey, setRetryKey] = useState(0);
   const acceptanceStarted = useRef(false);
+  const invitationReturnUrl = token
+    ? `/accept-reviewer-invitation#token=${encodeURIComponent(token)}`
+    : "/accept-reviewer-invitation";
 
   useEffect(() => {
-    clearTokenFromUrl();
+    if (!isLoaded) return;
+
+    if (token) {
+      window.sessionStorage.setItem(PENDING_INVITATION_TOKEN_KEY, token);
+    }
+    if (!isSignedIn) clearTokenFromUrl();
+
     const frame = window.requestAnimationFrame(() => setTokenReady(true));
     return () => window.cancelAnimationFrame(frame);
-  }, []);
+  }, [isLoaded, isSignedIn, token]);
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn || !token || acceptanceStarted.current) {
@@ -123,6 +137,7 @@ export default function AcceptReviewerInvitation() {
 
         if (cancelled) return;
 
+        window.sessionStorage.removeItem(PENDING_INVITATION_TOKEN_KEY);
         setView({ status: "success", message: "Your reviewer account is ready." });
 
         // The protected route loads fresh /auth/me state after navigation.
@@ -176,8 +191,10 @@ export default function AcceptReviewerInvitation() {
             <SignIn
               routing="hash"
               oauthFlow="popup"
-              fallbackRedirectUrl="/accept-reviewer-invitation"
-              signUpFallbackRedirectUrl="/accept-reviewer-invitation"
+              forceRedirectUrl={invitationReturnUrl}
+              signUpForceRedirectUrl={invitationReturnUrl}
+              fallbackRedirectUrl={invitationReturnUrl}
+              signUpFallbackRedirectUrl={invitationReturnUrl}
               appearance={{
                 variables: {
                   colorBackground: "#0f172a",
@@ -220,6 +237,18 @@ export default function AcceptReviewerInvitation() {
 
   return (
     <InvitationMessage title={title} message={message}>
+      {view.status === "email-mismatch" && (
+        <button
+          type="button"
+          onClick={() => {
+            acceptanceStarted.current = false;
+            void signOut({ redirectUrl: invitationReturnUrl });
+          }}
+          className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-medium hover:bg-indigo-500"
+        >
+          Sign out and use a different email
+        </button>
+      )}
       {view.status === "error" && (
         <button
           type="button"
