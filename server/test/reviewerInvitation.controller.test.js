@@ -432,9 +432,15 @@ test("authenticated verified Clerk user accepts invitation exactly once", async 
   const auditRows = [];
   const reviewerId = "reviewer-db-user-id";
   const token = "a".repeat(43);
+  const expectedTokenHash = createHash("sha256").update(token).digest();
+  t.mock.method(pool, "query", async (sql, values) => {
+    assert.match(sql, /WHERE token_hash = \$1/);
+    assert.deepEqual(values, [expectedTokenHash]);
+    return { rows: [{ invited_email: "reviewer@example.com", status: "PENDING", is_expired: false }] };
+  });
   const client = makeClient(async (sql, values) => {
     if (sql.includes("FROM reviewer_invitations")) {
-      assert.deepEqual(values[0], createHash("sha256").update(token).digest());
+      assert.deepEqual(values[0], expectedTokenHash);
       assert.ok(sql.includes("FOR UPDATE"));
       return {
         rows: [{
@@ -480,9 +486,15 @@ test("authenticated verified Clerk user accepts invitation exactly once", async 
     return { rows: [] };
   });
   t.mock.method(pool, "connect", async () => client);
+  const inspectionResponse = makeResponse();
+  await inspectReviewerInvitation(makeAcceptanceRequest({ body: { token } }), inspectionResponse, assert.fail);
+  assert.equal(inspectionResponse.statusCode, 200);
+  assert.equal(inspectionResponse.body.invitation.invitedEmail, "reviewer@example.com");
+  assert.equal(client.calls.length, 0, "inspection must not open or mutate an acceptance transaction");
+
   const res = makeResponse();
 
-  await acceptReviewerInvitation(makeAcceptanceRequest(), res, assert.fail);
+  await acceptReviewerInvitation(makeAcceptanceRequest({ body: { token } }), res, assert.fail);
 
   assert.equal(res.statusCode, 201);
   assert.equal(res.body.user.id, reviewerId);

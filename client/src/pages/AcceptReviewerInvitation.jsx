@@ -38,7 +38,7 @@ const clearSavedToken = () => {
   }
 };
 
-const getAcceptanceErrorState = (error) => {
+const getAcceptanceErrorState = (error, step) => {
   const status = error.response?.status;
   const message = error.response?.data?.message || "";
 
@@ -77,11 +77,34 @@ const getAcceptanceErrorState = (error) => {
       terminal: false,
     };
   }
+  if (step === "inspect") {
+    return {
+      status: "error",
+      message: status
+        ? `We couldn't check this invitation (HTTP ${status}). Retry once; if it continues, ask your company admin to verify that the invitation is still pending.`
+        : "We couldn't reach the invitation check service. Check your connection and try again.",
+      terminal: false,
+    };
+  }
   return {
     status: "error",
-    message: "We couldn't verify or accept this invitation. Check your connection and try again.",
+    message: status
+      ? `The invitation was checked, but acceptance failed (HTTP ${status}). Retry; if it continues, contact your company admin. The invitation may still be pending.`
+      : "The invitation was checked, but we couldn't reach the acceptance service. Check your connection and try again.",
     terminal: false,
   };
+};
+
+const logInvitationFailure = (step, error) => {
+  const providerCode = error.response?.data?.code;
+  console.error("Reviewer invitation request failed", {
+    step,
+    httpStatus: Number.isInteger(error.response?.status) ? error.response.status : null,
+    transportCode: /^[A-Z0-9_-]{1,40}$/i.test(error.code || "") ? error.code : null,
+    responseCode: typeof providerCode === "string" && /^[A-Z0-9_-]{1,40}$/i.test(providerCode)
+      ? providerCode
+      : null,
+  });
 };
 
 function InvitationMessage({ title, message, loading = false, children }) {
@@ -175,7 +198,7 @@ export default function AcceptReviewerInvitation() {
   const navigate = useNavigate();
   const [token] = useState(readInvitationToken);
   const [tokenReady, setTokenReady] = useState(false);
-  const tokenStorageAvailable = useRef(true);
+  const [tokenStorageAvailable, setTokenStorageAvailable] = useState(true);
   const [startupTimedOut, setStartupTimedOut] = useState(false);
   const [view, setView] = useState({ status: "reading", message: "" });
   const [retryKey, setRetryKey] = useState(0);
@@ -201,9 +224,12 @@ export default function AcceptReviewerInvitation() {
     }
     if (!isLoaded) return;
 
-    tokenStorageAvailable.current = stored;
     if (stored) clearInvitationHash();
-    setTokenReady(true);
+    const readyTimer = window.setTimeout(() => {
+      setTokenStorageAvailable(stored);
+      setTokenReady(true);
+    }, 0);
+    return () => window.clearTimeout(readyTimer);
   }, [isLoaded, token]);
 
   useEffect(() => {
@@ -230,6 +256,7 @@ export default function AcceptReviewerInvitation() {
     // effect replay. The attempt key prevents the replay from issuing a second
     // acceptance request after the first effect's cleanup.
     const verifyAndAccept = async () => {
+      let step = "session";
       try {
         const clerkToken = await getToken();
         if (!clerkToken) {
@@ -239,6 +266,7 @@ export default function AcceptReviewerInvitation() {
         }
 
         const authConfig = { headers: { Authorization: `Bearer ${clerkToken}` } };
+        step = "inspect";
         const inspection = await api.post("/reviewer-invitations/inspect", { token }, { ...authConfig, timeout: 15_000 });
         const invitedEmail = inspection.data.invitation?.invitedEmail?.trim().toLowerCase();
 
@@ -252,13 +280,15 @@ export default function AcceptReviewerInvitation() {
         }
 
         setView({ status: "accepting", message: "Setting up your reviewer access." });
+        step = "accept";
         await api.post("/reviewer-invitations/accept", { token }, { ...authConfig, timeout: 15_000 });
 
         clearSavedToken();
         setView({ status: "success", message: "Your reviewer invitation was accepted. Opening your workspace…" });
         window.setTimeout(() => navigate("/dashboard", { replace: true }), 900);
       } catch (error) {
-        const errorState = getAcceptanceErrorState(error);
+        logInvitationFailure(step, error);
+        const errorState = getAcceptanceErrorState(error, step);
         if (errorState.terminal) clearSavedToken();
         setView(errorState);
       }
@@ -292,7 +322,7 @@ export default function AcceptReviewerInvitation() {
     );
   }
 
-  if (!tokenStorageAvailable.current) {
+  if (!tokenStorageAvailable) {
     return (
       <InvitationMessage
         title="Secure sign-in storage unavailable"
