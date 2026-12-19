@@ -9,6 +9,7 @@ import {
   acceptReviewerInvitation,
   createReviewerInvitation,
   getReviewerInvitations,
+  inspectReviewerInvitation,
   resendReviewerInvitation,
   revokeReviewerInvitation,
 } from "../src/controllers/reviewerInvitation.controller.js";
@@ -74,6 +75,42 @@ const makeAcceptanceRequest = (overrides = {}) =>
     clerkUserId,
     ...overrides,
   });
+
+test("authenticated invitee can inspect the target email without exposing invitation internals", async (t) => {
+  let queriedHash;
+  t.mock.method(pool, "query", async (sql, values) => {
+    assert.match(sql, /WHERE token_hash = \$1/);
+    queriedHash = values[0];
+    return { rows: [{ invited_email: "reviewer@example.com", status: "PENDING", is_expired: false }] };
+  });
+
+  const res = makeResponse();
+  await inspectReviewerInvitation(makeAcceptanceRequest(), res, assert.fail);
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    success: true,
+    invitation: { invitedEmail: "reviewer@example.com" },
+  });
+  assert.deepEqual(queriedHash, createHash("sha256").update("a".repeat(43)).digest());
+  assert.equal(JSON.stringify(res.body).includes("token"), false);
+});
+
+test("invitation inspection reports expired and unavailable tokens without consuming them", async (t) => {
+  const scenarios = [
+    { status: "PENDING", is_expired: true, expected: 410, message: /expired/i },
+    { status: "ACCEPTED", is_expired: false, expected: 410, message: /no longer valid/i },
+  ];
+
+  for (const scenario of scenarios) {
+    t.mock.method(pool, "query", async () => ({ rows: [{ invited_email: "reviewer@example.com", ...scenario }] }));
+    const res = makeResponse();
+    await inspectReviewerInvitation(makeAcceptanceRequest(), res, assert.fail);
+    assert.equal(res.statusCode, scenario.expected);
+    assert.match(res.body.message, scenario.message);
+    t.mock.restoreAll();
+  }
+});
 
 const makeRequest = (overrides = {}) => ({
   body: { email: "  Reviewer@Example.com " },

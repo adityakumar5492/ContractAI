@@ -4,6 +4,7 @@ import {
   acceptReviewerInvitation,
   createReviewerInvitation,
   getReviewerInvitations,
+  inspectReviewerInvitation,
   resendReviewerInvitation,
   revokeReviewerInvitation,
 } from "../controllers/reviewerInvitation.controller.js";
@@ -17,6 +18,7 @@ const router = Router();
 // Invitees are authenticated by Clerk but have no users row yet, so acceptance
 // must run before companyScope. The invitation token supplies tenant context.
 router.post("/accept", requireAuth, acceptReviewerInvitation);
+router.post("/inspect", requireAuth, inspectReviewerInvitation);
 
 router.use(requireAuth, companyScope, requireRole("ADMIN"));
 

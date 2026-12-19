@@ -402,6 +402,49 @@ export const getReviewerInvitations = async (req, res, next) => {
   }
 };
 
+// The opaque invitation token is the only available tenant context before an
+// invitee has an application user. The authenticated token holder needs the
+// invited address to select the matching verified Clerk email before accept.
+export const inspectReviewerInvitation = async (req, res, next) => {
+  const validation = acceptInvitationSchema.safeParse(req.body ?? {});
+  if (!validation.success) {
+    return sendError(res, 400, "A valid invitation token is required");
+  }
+
+  try {
+    const tokenHash = createHash("sha256").update(validation.data.token).digest();
+    const result = await pool.query(
+      `
+        SELECT invited_email, status,
+               expires_at <= NOW() AS is_expired
+        FROM reviewer_invitations
+        WHERE token_hash = $1
+        LIMIT 1
+      `,
+      [tokenHash],
+    );
+
+    if (result.rows.length === 0) {
+      return sendError(res, 404, "Reviewer invitation not found");
+    }
+
+    const invitation = result.rows[0];
+    if (invitation.status !== "PENDING") {
+      return sendError(res, 410, "Reviewer invitation is no longer valid");
+    }
+    if (invitation.is_expired) {
+      return sendError(res, 410, "Reviewer invitation has expired");
+    }
+
+    return res.status(200).json({
+      success: true,
+      invitation: { invitedEmail: invitation.invited_email },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 export const acceptReviewerInvitation = async (req, res, next) => {
   const validation = acceptInvitationSchema.safeParse(req.body ?? {});
 
