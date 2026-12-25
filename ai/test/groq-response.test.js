@@ -2,7 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { RISK_CATEGORIES, RISK_SEVERITIES } = require('../src/risk.config');
 const { CLAUSE_TYPES } = require('../src/clause.config');
-const { RISK_RESPONSE_SCHEMA, CLAUSE_RESPONSE_SCHEMA, strictJsonResponseFormat } = require('../src/groq-response-schemas');
+const { RISK_RESPONSE_SCHEMA, CLAUSE_RESPONSE_SCHEMA, strictJsonResponseFormat, getSchemaRequestDiagnostics } = require('../src/groq-response-schemas');
+const { GROQ_MODEL } = require('../src/rag.config');
 const { validateRiskFindings, parseRiskJson } = require('../src/risk-analyzer');
 const { validateClauseOutput, parseClauseJson } = require('../src/clause-extractor');
 
@@ -40,6 +41,33 @@ test('strict Groq response formats require the complete backend response shapes'
     [{ type: 'string' }, { type: 'null' }]);
   assert.equal(RISK_RESPONSE_SCHEMA.properties.findings.items.properties.sourceChunks.items.type, 'integer');
   assert.deepEqual(CLAUSE_RESPONSE_SCHEMA.properties.clauses.items.properties.type.enum, CLAUSE_TYPES);
+});
+
+test('clause schema uses only supported strict keywords and closes every object', () => {
+  const allowed = new Set(['type', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'anyOf']);
+  const visit = (node) => {
+    for (const key of Object.keys(node)) assert.ok(allowed.has(key), `unsupported schema keyword: ${key}`);
+    if (node.type === 'object') {
+      assert.equal(node.additionalProperties, false);
+      assert.deepEqual([...node.required].sort(), Object.keys(node.properties).sort());
+      Object.values(node.properties).forEach(visit);
+    }
+    if (node.type === 'array') visit(node.items);
+    if (node.anyOf) node.anyOf.forEach(visit);
+  };
+  visit(CLAUSE_RESPONSE_SCHEMA);
+
+  const request = strictJsonResponseFormat('contract_clauses', CLAUSE_RESPONSE_SCHEMA);
+  assert.deepEqual(getSchemaRequestDiagnostics(GROQ_MODEL, request), {
+    model: 'openai/gpt-oss-20b',
+    responseFormatType: 'json_schema',
+    schemaName: 'contract_clauses',
+    strict: true,
+    objectShapes: [
+      { path: '$', properties: ['clauses'], required: ['clauses'], additionalProperties: false },
+      { path: '$.clauses[]', properties: ['type', 'title', 'summary', 'text', 'sourceChunks'], required: ['type', 'title', 'summary', 'text', 'sourceChunks'], additionalProperties: false },
+    ],
+  });
 });
 
 test('representative risk responses validate, including nullable policy IDs and empty results', () => {

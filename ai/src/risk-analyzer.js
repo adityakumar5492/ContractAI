@@ -2,7 +2,7 @@ const { extractContractClauses } = require('./clause-extractor');
 const { createGroqClient } = require('./rag-generator');
 const { GROQ_MODEL } = require('./rag.config');
 const { pipelineError } = require('./pipeline-error');
-const { RISK_RESPONSE_SCHEMA, strictJsonResponseFormat } = require('./groq-response-schemas');
+const { RISK_RESPONSE_SCHEMA, strictJsonResponseFormat, getSchemaRequestDiagnostics } = require('./groq-response-schemas');
 const { MAX_CHUNKS_PER_QUERY } = require('./clause.config');
 const {
   RISK_CATEGORIES,
@@ -281,6 +281,7 @@ async function analyzeContractRisks(documentId, options = {}) {
   }
 
   let completion;
+  const responseFormat = strictJsonResponseFormat('contract_risk_findings', RISK_RESPONSE_SCHEMA);
   try {
     completion = await groq.chat.completions.create({
       model: GROQ_MODEL,
@@ -288,13 +289,15 @@ async function analyzeContractRisks(documentId, options = {}) {
         { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: buildUserPrompt(normalizedDocumentId, clauses, extraction.policyChunks || []) },
       ],
-      response_format: strictJsonResponseFormat('contract_risk_findings', RISK_RESPONSE_SCHEMA),
+      response_format: responseFormat,
       temperature: 0,
       max_completion_tokens: MAX_COMPLETION_TOKENS,
     });
   } catch (error) {
-    throw pipelineError('groq_api', 'GROQ_API_FAILED',
+    const failure = pipelineError('groq_api', 'GROQ_API_FAILED',
       'Groq risk analysis request failed.', error);
+    failure.requestDiagnostics = getSchemaRequestDiagnostics(GROQ_MODEL, responseFormat);
+    throw failure;
   }
 
   const parsed = parseRiskJson(completion.choices?.[0]?.message?.content);

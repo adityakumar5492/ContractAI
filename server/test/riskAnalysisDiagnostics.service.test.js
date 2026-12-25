@@ -58,3 +58,33 @@ test("Groq JSON validation logs metadata without failed_generation content", (t)
   assert.doesNotMatch(JSON.stringify(record), /confidential clause|evidence and output/);
   assert.match(record.message, /Groq rejected generated JSON/);
 });
+
+test("Groq failure logs safe outgoing schema and response diagnostics", (t) => {
+  let record;
+  t.mock.method(console, "error", (message) => { record = JSON.parse(message); });
+  const requestFailure = Object.assign(new Error("Groq clause request failed"), {
+    requestDiagnostics: {
+      model: "openai/gpt-oss-20b",
+      responseFormatType: "json_schema",
+      schemaName: "contract_clauses",
+      strict: true,
+      objectShapes: [{ path: "$", properties: ["clauses"], required: ["clauses"], additionalProperties: false }],
+    },
+    cause: Object.assign(new Error("Groq rejected response"), {
+      status: 400,
+      error: { code: null, type: "invalid_request_error", schema_code: "json_validate_failed", failed_generation: null },
+    }),
+  });
+  const wrapper = Object.assign(new Error("analysis failed", { cause: requestFailure }), {
+    stagePath: ["risk_analysis_pipeline", "groq_api"],
+  });
+
+  logRiskAnalysisFailure({ error: wrapper, stage: "ai_analysis", contractId: "contract-3" });
+
+  assert.equal(record.requestDiagnostics.model, "openai/gpt-oss-20b");
+  assert.equal(record.requestDiagnostics.schemaName, "contract_clauses");
+  assert.equal(record.requestDiagnostics.strict, true);
+  assert.equal(record.responseMetadata.status, 400);
+  assert.equal(record.responseMetadata.schemaCode, "json_validate_failed");
+  assert.doesNotMatch(JSON.stringify(record), /contract contents|failed_generation:/i);
+});

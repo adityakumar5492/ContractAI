@@ -30,6 +30,7 @@ export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
   const root = chain.at(-1) || error;
   const providerError = root?.error && typeof root.error === "object" ? root.error : root;
   const providerCode = providerError?.code || root?.code || null;
+  const requestDiagnostics = chain.map((item) => item?.requestDiagnostics).find(Boolean) || null;
   const hasFailedGeneration = Boolean(
     providerError && Object.prototype.hasOwnProperty.call(providerError, "failed_generation"),
   );
@@ -47,6 +48,18 @@ export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
     code: error?.code || root?.code || "UNCLASSIFIED_FAILURE",
     providerCode,
     failedGenerationPresent: hasFailedGeneration,
+    requestDiagnostics,
+    responseMetadata: {
+      status: root?.status ?? null,
+      type: providerError?.type ?? null,
+      code: providerError?.code ?? null,
+      param: providerError?.param ?? null,
+      schemaCode: providerError?.schema_code ?? null,
+      schemaKind: providerError?.schema_kind ?? null,
+      schemaPath: providerError?.schema_path ?? null,
+      schemaPathSegments: Array.isArray(providerError?.schema_path_segments)
+        ? providerError.schema_path_segments : null,
+    },
     errorName: root?.name || "Error",
     message: isGroqJsonValidationFailure
       ? "Groq rejected generated JSON (json_validate_failed)."

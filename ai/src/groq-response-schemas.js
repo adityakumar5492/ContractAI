@@ -59,8 +59,36 @@ const strictJsonResponseFormat = (name, schema) => ({
   json_schema: { name, strict: true, schema },
 });
 
+function getSchemaRequestDiagnostics(model, responseFormat) {
+  const schema = responseFormat?.json_schema?.schema;
+  const shapes = [];
+  const visit = (node, path) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'object' && node.properties && typeof node.properties === 'object') {
+      shapes.push({
+        path,
+        properties: Object.keys(node.properties),
+        required: Array.isArray(node.required) ? [...node.required] : [],
+        additionalProperties: node.additionalProperties,
+      });
+      for (const [key, value] of Object.entries(node.properties)) visit(value, `${path}.${key}`);
+    }
+    if (node.type === 'array' && node.items) visit(node.items, `${path}[]`);
+    if (Array.isArray(node.anyOf)) node.anyOf.forEach((item, index) => visit(item, `${path}.anyOf[${index}]`));
+  };
+  visit(schema, '$');
+  return {
+    model,
+    responseFormatType: responseFormat?.type ?? null,
+    schemaName: responseFormat?.json_schema?.name ?? null,
+    strict: responseFormat?.json_schema?.strict ?? null,
+    objectShapes: shapes,
+  };
+}
+
 module.exports = {
   RISK_RESPONSE_SCHEMA,
   CLAUSE_RESPONSE_SCHEMA,
   strictJsonResponseFormat,
+  getSchemaRequestDiagnostics,
 };

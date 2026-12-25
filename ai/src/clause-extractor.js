@@ -1,6 +1,6 @@
 const { searchRelevantChunks } = require('./retriever');
 const { pipelineError } = require('./pipeline-error');
-const { CLAUSE_RESPONSE_SCHEMA, strictJsonResponseFormat } = require('./groq-response-schemas');
+const { CLAUSE_RESPONSE_SCHEMA, strictJsonResponseFormat, getSchemaRequestDiagnostics } = require('./groq-response-schemas');
 const { createGroqClient } = require('./rag-generator');
 const { GROQ_MODEL } = require('./rag.config');
 const {
@@ -242,6 +242,7 @@ async function extractContractClauses(documentId, options = {}) {
       'Groq could not be initialized for clause extraction.', error);
   }
   let completion;
+  const responseFormat = strictJsonResponseFormat('contract_clauses', CLAUSE_RESPONSE_SCHEMA);
   try {
     completion = await groq.chat.completions.create({
       model: GROQ_MODEL,
@@ -249,13 +250,15 @@ async function extractContractClauses(documentId, options = {}) {
         { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: buildUserPrompt(validated.documentId, chunks) },
       ],
-      response_format: strictJsonResponseFormat('contract_clauses', CLAUSE_RESPONSE_SCHEMA),
+      response_format: responseFormat,
       temperature: 0,
       max_completion_tokens: MAX_COMPLETION_TOKENS,
     });
   } catch (error) {
-    throw pipelineError('groq_api', 'GROQ_API_FAILED',
+    const failure = pipelineError('groq_api', 'GROQ_API_FAILED',
       'Groq clause extraction request failed.', error);
+    failure.requestDiagnostics = getSchemaRequestDiagnostics(GROQ_MODEL, responseFormat);
+    throw failure;
   }
 
   const content = completion.choices?.[0]?.message?.content;
