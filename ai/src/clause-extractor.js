@@ -12,6 +12,7 @@ const {
   MAX_UNIQUE_CHUNKS,
   MAX_CONTEXT_CHARACTERS,
   MAX_COMPLETION_TOKENS,
+  CLAUSE_REASONING_EFFORT,
   MAX_DOCUMENT_ID_LENGTH,
   MAX_CLAUSES,
 } = require('./clause.config');
@@ -260,6 +261,7 @@ async function extractContractClauses(documentId, options = {}) {
       response_format: responseFormat,
       temperature: 0,
       max_completion_tokens: MAX_COMPLETION_TOKENS,
+      reasoning_effort: CLAUSE_REASONING_EFFORT,
     });
   } catch (error) {
     const failure = pipelineError('groq_api', 'GROQ_API_FAILED',
@@ -272,6 +274,7 @@ async function extractContractClauses(documentId, options = {}) {
         model: GROQ_MODEL,
         maxCompletionTokens: MAX_COMPLETION_TOKENS,
         temperature: 0,
+        reasoningEffort: CLAUSE_REASONING_EFFORT,
       }),
     };
     throw failure;

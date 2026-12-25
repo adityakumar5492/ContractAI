@@ -48,9 +48,10 @@ const DEFAULT_CHUNKS_PER_QUERY = 4;
 const MAX_CHUNKS_PER_QUERY = 8;
 const MAX_UNIQUE_CHUNKS = 48;
 const MAX_CONTEXT_CHARACTERS = 24_000;
-// GPT-OSS completion budgets include reasoning tokens. A realistic 24k-character
-// clause prompt used over 4k completion tokens, so leave room for JSON output.
 const MAX_COMPLETION_TOKENS = 6_000;
+// GPT-OSS default reasoning exhausted the same 6k budget; low effort left room
+// for the complete strict-schema clause response in a production-sized probe.
+const CLAUSE_REASONING_EFFORT = 'low';
 const MAX_DOCUMENT_ID_LENGTH = 255;
 const MAX_CLAUSES = 48;
 
@@ -62,6 +63,7 @@ module.exports = {
   MAX_UNIQUE_CHUNKS,
   MAX_CONTEXT_CHARACTERS,
   MAX_COMPLETION_TOKENS,
+  CLAUSE_REASONING_EFFORT,
   MAX_DOCUMENT_ID_LENGTH,
   MAX_CLAUSES,
 };
