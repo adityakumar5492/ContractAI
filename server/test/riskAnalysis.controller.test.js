@@ -4,7 +4,7 @@ import test from "node:test";
 import pool from "../src/config/db.js";
 import aiRiskAnalysisService from "../src/services/aiRiskAnalysis.service.js";
 import contractsRouter from "../src/routes/contracts.routes.js";
-import { analyzeAndPersistContractRisks, isValidFinding } from "../src/controllers/riskAnalysis.controller.js";
+import { analyzeAndPersistContractRisks, calculateRiskSummary, isValidFinding } from "../src/controllers/riskAnalysis.controller.js";
 import { requireAuth } from "../src/middleware/auth.js";
 import { companyScope } from "../src/middleware/companyScope.js";
 
@@ -47,6 +47,7 @@ const makeClient = (calls, { failInsert = false } = {}) => ({
     const normalized = sql.replace(/\s+/g, " ").trim();
     calls.push({ sql: normalized, params });
     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(normalized)) return { rows: [] };
+    if (normalized.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
     if (normalized.startsWith("SELECT c.id AS contract_id")) return { rows: [ownerRow] };
     if (normalized.startsWith("INSERT INTO risk_findings")) {
       if (failInsert) throw new Error("synthetic database failure");
@@ -65,6 +66,8 @@ const makeClient = (calls, { failInsert = false } = {}) => ({
         }],
       };
     }
+    if (normalized === "SELECT risk_level FROM risk_findings WHERE contract_id = $1") return { rows: [{ risk_level: "HIGH" }] };
+    if (normalized.startsWith("UPDATE contracts")) return { rows: [{ status: "AI_ANALYZED" }] };
     return { rows: [] };
   },
   release() {},
@@ -91,6 +94,9 @@ test("authorized risk analysis uses the database document ID and persists mapped
   assert.equal(response.statusCode, 200);
   assert.equal(analyzerDocumentId, documentId);
   assert.equal(response.body.findingCount, 1);
+  assert.equal(response.body.riskScore, 100);
+  assert.equal(response.body.riskLevel, "HIGH");
+  assert.equal(response.body.status, "AI_ANALYZED");
   const insert = calls.find(({ sql }) => sql.startsWith("INSERT INTO risk_findings"));
   assert.ok(insert);
   assert.match(insert.sql, /contract_id, review_id, risk_level, title, reason, evidence, status/);
@@ -108,6 +114,7 @@ test("authorized risk analysis uses the database document ID and persists mapped
   ]);
   assert.ok(calls.some(({ sql }) => sql === "BEGIN"));
   assert.ok(calls.some(({ sql }) => sql === "COMMIT"));
+  assert.ok(calls.some(({ sql }) => sql.startsWith("UPDATE contracts")));
   assert.ok(calls.some(({ sql }) => sql.startsWith("INSERT INTO audit_logs")));
   assert.ok(!calls.some(({ sql }) => /\bDELETE\s+FROM\s+risk_findings|UPDATE\s+risk_findings/i.test(sql)));
 });
@@ -143,12 +150,15 @@ test("re-analysis uses exact-finding idempotency and leaves existing reviewer de
       const normalized = sql.replace(/\s+/g, " ").trim();
       calls.push({ sql: normalized, params });
       if (["BEGIN", "COMMIT", "ROLLBACK"].includes(normalized)) return { rows: [] };
+      if (normalized.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
       if (normalized.startsWith("SELECT c.id AS contract_id")) return { rows: [ownerRow] };
       if (normalized.startsWith("INSERT INTO risk_findings")) {
         if (persistedOnce) return { rows: [] }; // Existing row, including status, is retained.
         persistedOnce = true;
         return { rows: [{ id: "finding-1", status: "PENDING" }] };
       }
+      if (normalized === "SELECT risk_level FROM risk_findings WHERE contract_id = $1") return { rows: [{ risk_level: "HIGH" }] };
+      if (normalized.startsWith("UPDATE contracts")) return { rows: [{ status: "AI_ANALYZED" }] };
       return { rows: [] };
     },
     release() {},
@@ -184,8 +194,8 @@ test("contract from another company is hidden and does not invoke AI", async (t)
 
 test("AI failure is safe and persists no findings", async (t) => {
   t.mock.method(pool, "query", async () => ({ rows: [ownerRow] }));
-  let connectCalled = false;
-  t.mock.method(pool, "connect", async () => { connectCalled = true; throw new Error("unexpected"); });
+  const calls = [];
+  t.mock.method(pool, "connect", async () => makeClient(calls));
   t.mock.method(aiRiskAnalysisService, "analyzeContractRisks", async () => {
     throw new Error("GROQ_API_KEY=secret raw provider failure");
   });
@@ -194,13 +204,15 @@ test("AI failure is safe and persists no findings", async (t) => {
 
   assert.equal(response.statusCode, 503);
   assert.doesNotMatch(JSON.stringify(response.body), /GROQ_API_KEY|secret|provider failure/);
-  assert.equal(connectCalled, false);
+  assert.ok(!calls.some(({ sql }) => sql === "BEGIN" || sql === "ROLLBACK"));
+  assert.ok(calls.some(({ sql }) => sql.includes("pg_advisory_unlock")));
 });
 
-test("invalid AI findings are rejected before any database write", async (t) => {
+test("invalid AI findings are rejected before persistence", async (t) => {
   t.mock.method(pool, "query", async () => ({ rows: [ownerRow] }));
+  const calls = [];
   let connectCalled = false;
-  t.mock.method(pool, "connect", async () => { connectCalled = true; });
+  t.mock.method(pool, "connect", async () => { connectCalled = true; return makeClient(calls); });
   t.mock.method(aiRiskAnalysisService, "analyzeContractRisks", async (id) => ({
     documentId: id,
     findings: [{ ...finding, severity: "CRITICAL" }],
@@ -209,7 +221,8 @@ test("invalid AI findings are rejected before any database write", async (t) => 
   await analyzeAndPersistContractRisks(makeRequest(), response, (error) => { throw error; });
 
   assert.equal(response.statusCode, 502);
-  assert.equal(connectCalled, false);
+  assert.equal(connectCalled, true);
+  assert.ok(!calls.some(({ sql }) => sql.startsWith("INSERT INTO risk_findings") || sql.startsWith("UPDATE contracts")));
   assert.equal(isValidFinding({ ...finding, sourceChunks: ["fake"] }), false);
 });
 
@@ -241,4 +254,36 @@ test("risk analysis endpoint requires auth, company scope, and ADMIN or REVIEWER
   handlers[2]({ userRole: "UNAUTHORIZED" }, response, () => { passed = true; });
   assert.equal(response.statusCode, 403);
   assert.equal(passed, false);
+});
+
+test("risk analysis rejects a concurrent request before invoking AI", async (t) => {
+  const calls = [];
+  const client = makeClient(calls);
+  const originalQuery = client.query;
+  client.query = async (sql, params) => {
+    if (sql.includes("pg_try_advisory_lock")) {
+      calls.push({ sql, params });
+      return { rows: [{ locked: false }] };
+    }
+    return originalQuery(sql, params);
+  };
+  t.mock.method(pool, "query", async () => ({ rows: [ownerRow] }));
+  t.mock.method(pool, "connect", async () => client);
+  let analyzed = false;
+  t.mock.method(aiRiskAnalysisService, "analyzeContractRisks", async () => { analyzed = true; });
+  const response = makeResponse();
+
+  await analyzeAndPersistContractRisks(makeRequest(), response, (error) => { throw error; });
+
+  assert.equal(response.statusCode, 409);
+  assert.equal(analyzed, false);
+  assert.ok(!calls.some(({ sql }) => sql === "BEGIN" || sql === "ROLLBACK"));
+});
+
+test("risk score calculation handles empty and mixed severity findings", () => {
+  assert.deepEqual(calculateRiskSummary([]), { riskScore: 0, riskLevel: "LOW" });
+  assert.deepEqual(calculateRiskSummary([{ risk_level: "HIGH" }, { risk_level: "LOW" }]), {
+    riskScore: 63,
+    riskLevel: "MEDIUM",
+  });
 });

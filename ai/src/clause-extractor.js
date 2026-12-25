@@ -162,6 +162,24 @@ function validateClauseOutput(parsed, chunks) {
   });
 }
 
+async function ensureActivePoliciesIndexed(db, companyId) {
+  const result = await db.query(
+    `SELECT COUNT(DISTINCT p.id)::INTEGER AS active_count,
+            COUNT(DISTINCT dc.document_id)::INTEGER AS indexed_count
+     FROM policies p
+     LEFT JOIN document_chunks dc
+       ON dc.document_id = p.id
+      AND dc.company_id = p.company_id
+      AND dc.document_type = 'policy'
+     WHERE p.company_id = $1 AND p.is_active = TRUE`,
+    [companyId],
+  );
+  const { active_count: activeCount = 0, indexed_count: indexedCount = 0 } = result.rows[0] || {};
+  if (activeCount !== indexedCount) {
+    throw new Error('One or more active company policies are not indexed.');
+  }
+}
+
 async function extractContractClauses(documentId, options = {}) {
   const validated = validateOptions(documentId, options);
   const retrieved = [];
@@ -186,6 +204,7 @@ async function extractContractClauses(documentId, options = {}) {
   const policyChunks = [];
   if (options.companyId) {
     try {
+      await ensureActivePoliciesIndexed(options.db, options.companyId);
       for (const query of CLAUSE_RETRIEVAL_QUERIES) {
         const results = await searchRelevantChunks(query, { db: options.db, companyId: options.companyId,
           documentType: 'policy', limit: validated.limit, scoreThreshold: options.scoreThreshold });
@@ -197,7 +216,7 @@ async function extractContractClauses(documentId, options = {}) {
 
   const chunks = selectContextChunks(retrieved);
   if (chunks.length === 0) {
-    return { documentId: validated.documentId, clauses: [] };
+    throw new Error('No indexed contract chunks were found for this document.');
   }
 
   let groq;
@@ -238,6 +257,7 @@ module.exports = {
   SYSTEM_PROMPT,
   buildUserPrompt,
   selectContextChunks,
+  ensureActivePoliciesIndexed,
   parseClauseJson,
   validateClauseOutput,
 };

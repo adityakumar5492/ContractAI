@@ -23,6 +23,18 @@ const isValidFinding = (finding) =>
   finding.sourceChunks.every((chunk) => Number.isInteger(chunk) && chunk >= 0) &&
   (finding.relatedPolicyId == null || UUID_PATTERN.test(finding.relatedPolicyId));
 
+const calculateRiskSummary = (findings) => {
+  if (findings.length === 0) return { riskScore: 0, riskLevel: "LOW" };
+  const weights = { HIGH: 100, MEDIUM: 60, LOW: 25 };
+  const riskScore = Math.round(
+    findings.reduce((total, finding) => total + weights[finding.risk_level], 0) / findings.length,
+  );
+  return {
+    riskScore,
+    riskLevel: riskScore >= 75 ? "HIGH" : riskScore >= 45 ? "MEDIUM" : "LOW",
+  };
+};
+
 const findCompanyContractDocument = async (queryable, { contractId, companyId, userId, userRole, lock = false }) => {
   const reviewerFilter = userRole === "REVIEWER" ? "AND c.assigned_reviewer_id = $3" : "";
   const params = userRole === "REVIEWER"
@@ -77,29 +89,39 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
     return res.status(404).json({ success: false, message: "Contract or document not found" });
   }
 
-  let analysis;
-  try {
-    analysis = await aiRiskAnalysisService.analyzeContractRisks(ownership.document_id, { companyId: req.companyId });
-  } catch {
-    return res.status(503).json({
-      success: false,
-      message: "Risk analysis is temporarily unavailable. Please try again later.",
-    });
-  }
-
-  if (!analysis || analysis.documentId !== ownership.document_id || !Array.isArray(analysis.findings) ||
-      analysis.findings.length > 40 ||
-      analysis.findings.some((finding) => !isValidFinding(finding))) {
-    return res.status(502).json({
-      success: false,
-      message: "Risk analysis returned invalid findings. No findings were saved.",
-    });
-  }
-
   let client;
   let transactionStarted = false;
+  let advisoryLockAcquired = false;
   try {
     client = await pool.connect();
+    const lockResult = await client.query(
+      "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked",
+      [contractId],
+    );
+    if (!lockResult.rows[0]?.locked) {
+      return res.status(409).json({ success: false, message: "Risk analysis is already running for this contract." });
+    }
+    advisoryLockAcquired = true;
+
+    let analysis;
+    try {
+      analysis = await aiRiskAnalysisService.analyzeContractRisks(ownership.document_id, { companyId: req.companyId });
+    } catch {
+      return res.status(503).json({
+        success: false,
+        message: "Risk analysis is temporarily unavailable. Please try again later.",
+      });
+    }
+
+    if (!analysis || analysis.documentId !== ownership.document_id || !Array.isArray(analysis.findings) ||
+        analysis.findings.length > 40 ||
+        analysis.findings.some((finding) => !isValidFinding(finding))) {
+      return res.status(502).json({
+        success: false,
+        message: "Risk analysis returned invalid findings. No findings were saved.",
+      });
+    }
+
     await client.query("BEGIN");
     transactionStarted = true;
 
@@ -158,6 +180,25 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
       if (insertResult.rows[0]) savedFindings.push(insertResult.rows[0]);
     }
 
+    const persistedFindings = await client.query(
+      "SELECT risk_level FROM risk_findings WHERE contract_id = $1",
+      [contractId],
+    );
+    const riskSummary = calculateRiskSummary(persistedFindings.rows);
+    const updatedContract = await client.query(
+      `UPDATE contracts
+       SET risk_score = $1, risk_level = $2::risk_level,
+           status = CASE
+             WHEN status IN ('UPLOADED', 'ANALYZING') THEN 'AI_ANALYZED'::contract_status
+             ELSE status
+           END,
+           updated_at = NOW()
+       WHERE id = $3 AND company_id = $4
+       RETURNING status`,
+      [riskSummary.riskScore, riskSummary.riskLevel, contractId, req.companyId],
+    );
+    if (!updatedContract.rows[0]) throw new Error("Contract was not found in the authenticated company.");
+
     await client.query(
       `
         INSERT INTO audit_logs (
@@ -188,6 +229,9 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
       documentId: current.document_id,
       findingCount: analysis.findings.length,
       insertedCount: savedFindings.length,
+      riskScore: riskSummary.riskScore,
+      riskLevel: riskSummary.riskLevel,
+      status: updatedContract.rows[0].status,
       findings: analysis.findings,
     });
   } catch (error) {
@@ -200,8 +244,18 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
     }
     return next(error);
   } finally {
-    if (client) client.release();
+    if (client) {
+      let destroyClient = false;
+      if (advisoryLockAcquired) {
+        try {
+          await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [contractId]);
+        } catch {
+          destroyClient = true;
+        }
+      }
+      client.release(destroyClient);
+    }
   }
 };
 
-export { isValidFinding };
+export { calculateRiskSummary, isValidFinding };

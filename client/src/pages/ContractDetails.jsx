@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, AlertTriangle, FileText, UserRound, Eye } from "lucide-react";
+import { ArrowLeft, AlertTriangle, FileText, UserRound, Eye, LoaderCircle, Sparkles } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import api from "../services/api";
@@ -766,6 +766,10 @@ function ContractDetails() {
   const [reviewData, setReviewData] = useState({ findings: [], review: null });
   const [reviewDataLoading, setReviewDataLoading] = useState(Boolean(id));
   const [reviewDataError, setReviewDataError] = useState("");
+  const [analysisBusy, setAnalysisBusy] = useState(false);
+  const [analysisMessage, setAnalysisMessage] = useState("");
+  const [analysisError, setAnalysisError] = useState("");
+  const analysisRequestPending = useRef(false);
   const [findingBusyId, setFindingBusyId] = useState(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewers, setReviewers] = useState([]);
@@ -810,6 +814,47 @@ function ContractDetails() {
       return false;
     }
   }, [id]);
+
+  const handleRunRiskAnalysis = async () => {
+    if (!id || analysisRequestPending.current) return;
+    analysisRequestPending.current = true;
+    setAnalysisBusy(true);
+    setAnalysisMessage("");
+    setAnalysisError("");
+    try {
+      const response = await api.post(`/contracts/${id}/analyze-risks`);
+      if (!response.data?.success) {
+        throw new Error(response.data?.message || "Risk analysis did not complete.");
+      }
+      setContract((current) => current ? {
+        ...current,
+        status: response.data.status || current.status,
+        riskScore: response.data.riskScore,
+        riskLevel: response.data.riskLevel,
+      } : current);
+      setAnalysisMessage(`Analysis complete. ${response.data.findingCount} ${response.data.findingCount === 1 ? "finding" : "findings"} generated.`);
+      notify("Risk analysis completed.", "success");
+      await refreshReviewData();
+    } catch (requestError) {
+      const statusCode = requestError.response?.status;
+      const message = statusCode === 401
+        ? "Your session has expired. Sign in and try again."
+        : statusCode === 403
+          ? "Only an administrator or the assigned reviewer can run risk analysis."
+          : statusCode === 404
+            ? "The contract document could not be found. Refresh and try again."
+            : statusCode === 409
+              ? "Risk analysis is already running for this contract. Wait for it to finish, then refresh."
+              : statusCode === 503
+                ? "Risk analysis could not complete. Check that document indexing, policy retrieval, and AI services are available, then try again."
+                : requestError.response?.data?.message || requestError.message || "Unable to run risk analysis. Please try again.";
+      setAnalysisError(message);
+      notify(message, "error");
+    } finally {
+      analysisRequestPending.current = false;
+      setAnalysisBusy(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -1041,6 +1086,8 @@ function ContractDetails() {
 
   const status = getStatusLabel(contract.status);
   const risk = getRiskLabel(contract.riskLevel);
+  const canRunRiskAnalysis = currentUser?.role === "ADMIN" ||
+    (currentUser?.role === "REVIEWER" && currentUser.id === contract.assignedReviewerId);
 
   return (
     <div className="min-h-full bg-[#090a0d] text-slate-200">
@@ -1138,11 +1185,32 @@ function ContractDetails() {
           </div>
 
           <div className="rounded-2xl border border-white/[0.07] bg-white/[0.025] p-5">
-            <div className="flex items-center gap-2">
-              <AlertTriangle size={17} className="text-amber-400" />
-
-              <h2 className="text-sm font-semibold text-slate-200">Risk summary</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle size={17} className="text-amber-400" />
+                <h2 className="text-sm font-semibold text-slate-200">Risk summary</h2>
+              </div>
+              {canRunRiskAnalysis && (
+                <button
+                  type="button"
+                  onClick={handleRunRiskAnalysis}
+                  disabled={analysisBusy || reviewDataLoading}
+                  className="inline-flex h-9 items-center gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/10 px-3 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/15 disabled:cursor-wait disabled:opacity-60"
+                >
+                  {analysisBusy
+                    ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
+                    : <Sparkles size={14} aria-hidden="true" />}
+                  {analysisBusy
+                    ? "Analyzing contract…"
+                    : reviewData.riskSummary?.riskScore !== null && reviewData.riskSummary?.riskScore !== undefined
+                      ? "Run Analysis Again"
+                      : "Run Risk Analysis"}
+                </button>
+              )}
             </div>
+
+            {analysisMessage && <p role="status" className="mt-4 text-sm text-emerald-300">{analysisMessage}</p>}
+            {analysisError && <p role="alert" className="mt-4 rounded-xl border border-red-500/10 bg-red-500/[0.04] p-3 text-sm text-red-300">{analysisError}</p>}
 
             {reviewDataLoading ? (
               <div className="mt-6 h-36 animate-pulse rounded-xl bg-white/[0.035]" />
