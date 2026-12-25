@@ -160,7 +160,7 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
           INSERT INTO risk_findings (
             contract_id, review_id, risk_level, title, reason, evidence, related_policy_id, status
           )
-          SELECT $1, $2, $3::risk_level, $4, $5, $6, p.id, 'PENDING'::finding_status
+          SELECT $1, $2, $3::risk_level, $4::varchar(255), $5, $6, p.id, 'PENDING'::finding_status
           FROM (SELECT 1) seed
           LEFT JOIN policies p ON p.id = $7 AND p.company_id = $8
           WHERE NOT EXISTS (
@@ -168,7 +168,7 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
             FROM risk_findings existing
             WHERE existing.contract_id = $1
               AND existing.risk_level = $3::risk_level
-              AND existing.title = $4
+              AND existing.title = $4::varchar(255)
               AND existing.reason = $5
               AND existing.evidence = $6
           )

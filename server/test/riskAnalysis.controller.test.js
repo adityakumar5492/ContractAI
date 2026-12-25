@@ -102,6 +102,8 @@ test("authorized risk analysis uses the database document ID and persists mapped
   assert.match(insert.sql, /contract_id, review_id, risk_level, title, reason, evidence, status/);
   assert.match(insert.sql, /'PENDING'::finding_status/);
   assert.match(insert.sql, /WHERE NOT EXISTS/);
+  assert.equal(insert.sql.split("$4::varchar(255)").length - 1, 2);
+  assert.equal(typeof insert.params[3], "string");
   assert.deepEqual(insert.params, [
     contractId,
     "review-1",
@@ -117,6 +119,44 @@ test("authorized risk analysis uses the database document ID and persists mapped
   assert.ok(calls.some(({ sql }) => sql.startsWith("UPDATE contracts")));
   assert.ok(calls.some(({ sql }) => sql.startsWith("INSERT INTO audit_logs")));
   assert.ok(!calls.some(({ sql }) => /\bDELETE\s+FROM\s+risk_findings|UPDATE\s+risk_findings/i.test(sql)));
+});
+
+test("risk finding SQL explicitly types repeated title parameter and avoids PostgreSQL 42P08", async (t) => {
+  const calls = [];
+  t.mock.method(pool, "query", async () => ({ rows: [ownerRow] }));
+  t.mock.method(pool, "connect", async () => ({
+    async query(sql, params) {
+      const normalized = sql.replace(/\s+/g, " ").trim();
+      calls.push({ sql: normalized, params });
+      if (normalized === "BEGIN" || normalized === "COMMIT" || normalized === "ROLLBACK") return { rows: [] };
+      if (normalized.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+      if (normalized.startsWith("SELECT c.id AS contract_id")) return { rows: [ownerRow] };
+      if (normalized.startsWith("INSERT INTO risk_findings")) {
+        const typedReferences = normalized.split("$4::varchar(255)").length - 1;
+        if (typedReferences !== 2) {
+          const error = new Error("inconsistent types deduced for parameter $4");
+          error.code = "42P08";
+          throw error;
+        }
+        assert.equal(typeof params[3], "string");
+        return { rows: [{ id: "finding-1", status: "PENDING" }] };
+      }
+      if (normalized === "SELECT risk_level FROM risk_findings WHERE contract_id = $1") return { rows: [{ risk_level: "HIGH" }] };
+      if (normalized.startsWith("UPDATE contracts")) return { rows: [{ status: "AI_ANALYZED" }] };
+      return { rows: [] };
+    },
+    release() {},
+  }));
+  t.mock.method(aiRiskAnalysisService, "analyzeContractRisks", async (id) => ({ documentId: id, findings: [finding] }));
+
+  const response = makeResponse();
+  await analyzeAndPersistContractRisks(makeRequest(), response, (error) => { throw error; });
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.insertedCount, 1);
+  const insert = calls.find(({ sql }) => sql.startsWith("INSERT INTO risk_findings"));
+  assert.equal((insert.sql.match(/\$4::varchar\(255\)/g) || []).length, 2);
+  assert.ok(calls.some(({ sql }) => sql === "COMMIT"));
 });
 
 test("reviewer analysis query is company scoped and restricted to assigned contracts", async (t) => {
