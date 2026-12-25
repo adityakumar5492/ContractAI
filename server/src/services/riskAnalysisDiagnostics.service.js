@@ -25,12 +25,28 @@ const getCauseChain = (error) => {
   return chain;
 };
 
+const sanitizeReferenceDiagnostics = (diagnostics) => {
+  if (!diagnostics || typeof diagnostics !== "object") return null;
+  const safeId = (value) => typeof value === "string" && /^CHUNK_[A-Z]+\d{1,3}$/.test(value)
+    ? value : "[invalid-format]";
+  return {
+    allowedReferenceIds: Array.isArray(diagnostics.allowedReferenceIds)
+      ? diagnostics.allowedReferenceIds.slice(0, 48).map(safeId) : [],
+    returnedReferenceIds: Array.isArray(diagnostics.returnedReferenceIds)
+      ? diagnostics.returnedReferenceIds.slice(0, 1152).map(safeId) : [],
+    returnedReferenceCount: Number.isInteger(diagnostics.returnedReferenceCount)
+      ? Math.max(0, diagnostics.returnedReferenceCount) : 0,
+    truncated: diagnostics.truncated === true,
+  };
+};
+
 export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
   const chain = getCauseChain(error);
   const root = chain.at(-1) || error;
   const providerError = root?.error && typeof root.error === "object" ? root.error : root;
   const providerCode = providerError?.code || root?.code || null;
   const requestDiagnostics = chain.map((item) => item?.requestDiagnostics).find(Boolean) || null;
+  const referenceDiagnostics = chain.map((item) => item?.referenceDiagnostics).find(Boolean) || null;
   const failedGenerationFieldPresent = Boolean(
     providerError && Object.prototype.hasOwnProperty.call(providerError, "failed_generation"),
   );
@@ -53,6 +69,7 @@ export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
     failedGenerationPresent: failedGenerationCharacters !== null && failedGenerationCharacters > 0,
     failedGenerationCharacters,
     requestDiagnostics,
+    referenceDiagnostics: sanitizeReferenceDiagnostics(referenceDiagnostics),
     responseMetadata: {
       status: root?.status ?? null,
       type: providerError?.type ?? null,

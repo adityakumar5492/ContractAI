@@ -1,8 +1,9 @@
 const { createGroqClient } = require('../src/rag-generator');
 const { GROQ_MODEL } = require('../src/rag.config');
 const { MAX_COMPLETION_TOKENS } = require('../src/clause.config');
-const { CLAUSE_RESPONSE_SCHEMA, strictJsonResponseFormat } = require('../src/groq-response-schemas');
-const { SYSTEM_PROMPT, buildPromptChunks, buildUserPrompt } = require('../src/clause-extractor');
+const { createClauseResponseSchema, strictJsonResponseFormat } = require('../src/groq-response-schemas');
+const { SYSTEM_PROMPT, buildPromptChunks, buildUserPrompt, validateClauseOutput } = require('../src/clause-extractor');
+const { CLAUSE_TYPES } = require('../src/clause.config');
 
 const targetChunkCharacters = [816, 815, 815, 815, 815, 815, 815];
 const clauseParagraphs = [
@@ -28,7 +29,7 @@ function makeSevenChunks() {
   });
 }
 
-function metadata(error) {
+function metadata(error, promptChunks) {
   let body = error?.error;
   if (typeof body === 'string') {
     try { body = JSON.parse(body); } catch { body = null; }
@@ -36,6 +37,35 @@ function metadata(error) {
   const provider = body && typeof body === 'object' ? body : error;
   const nested = provider?.error && typeof provider.error === 'object' ? provider.error : provider;
   const failedGeneration = nested?.failed_generation ?? provider?.failed_generation;
+  let failedDocument = null;
+  if (typeof failedGeneration === 'string') {
+    try { failedDocument = JSON.parse(failedGeneration); } catch {}
+  }
+  const returnedReferences = Array.isArray(failedDocument?.clauses)
+    ? failedDocument.clauses.flatMap((clause) => Array.isArray(clause?.sourceChunks) ? clause.sourceChunks : []) : [];
+  const safeId = (value) => typeof value === 'string' && /^CHUNK_[A-Z]+\d{1,3}$/.test(value)
+    ? value : '[invalid-format]';
+  const requiredClauseKeys = ['type', 'title', 'summary', 'text', 'sourceChunks'];
+  const allowedIds = new Set(promptChunks.map((chunk) => chunk.referenceId));
+  const clauseDiagnostics = Array.isArray(failedDocument?.clauses)
+    ? failedDocument.clauses.slice(0, 48).map((clause) => {
+      const refs = Array.isArray(clause?.sourceChunks) ? clause.sourceChunks : [];
+      return {
+        keys: clause && typeof clause === 'object' ? Object.keys(clause).sort() : [],
+        missingRequiredKeys: requiredClauseKeys.filter((key) => !clause || !Object.prototype.hasOwnProperty.call(clause, key)),
+        typeAllowed: CLAUSE_TYPES.includes(clause?.type),
+        titleType: typeof clause?.title,
+        titleCharacters: typeof clause?.title === 'string' ? clause.title.length : null,
+        summaryType: typeof clause?.summary,
+        summaryCharacters: typeof clause?.summary === 'string' ? clause.summary.length : null,
+        textType: typeof clause?.text,
+        textCharacters: typeof clause?.text === 'string' ? clause.text.length : null,
+        sourceChunksArray: Array.isArray(clause?.sourceChunks),
+        sourceReferenceIds: refs.map(safeId),
+        allReferencesAllowed: refs.every((id) => typeof id === 'string' && allowedIds.has(id)),
+        duplicateReferences: new Set(refs).size !== refs.length,
+      };
+    }) : [];
   return {
     errorName: error?.name ?? null,
     errorKeys: error && typeof error === 'object' ? Object.keys(error).sort() : [],
@@ -51,6 +81,12 @@ function metadata(error) {
     schemaPath: nested?.schema_path ?? provider?.schema_path ?? null,
     failedGenerationPresent: typeof failedGeneration === 'string' && failedGeneration.length > 0,
     failedGenerationCharacters: typeof failedGeneration === 'string' ? failedGeneration.length : null,
+    failedGenerationJsonParsed: Boolean(failedDocument),
+    failedClauseCount: Array.isArray(failedDocument?.clauses) ? failedDocument.clauses.length : null,
+    clauseDiagnostics,
+    returnedReferenceIds: returnedReferences.slice(0, 1152).map(safeId),
+    returnedReferenceValueTypes: returnedReferences.slice(0, 1152).map((value) => typeof value),
+    allowedReferenceIds: promptChunks.map((chunk) => chunk.referenceId),
   };
 }
 
@@ -83,11 +119,12 @@ function summarize(request, result, caseName) {
   };
 }
 
-async function run(groq, name, messages, extras = {}) {
+async function run(groq, name, messages, promptChunks, extras = {}) {
   const request = {
     model: GROQ_MODEL,
     messages,
-    response_format: strictJsonResponseFormat('contract_clauses', CLAUSE_RESPONSE_SCHEMA),
+    response_format: strictJsonResponseFormat('contract_clauses',
+      createClauseResponseSchema(promptChunks.map((chunk) => chunk.referenceId))),
     temperature: 0,
     max_completion_tokens: MAX_COMPLETION_TOKENS,
     ...extras,
@@ -97,12 +134,18 @@ async function run(groq, name, messages, extras = {}) {
     const output = summarize(request, response, name);
     let parsed;
     try { parsed = JSON.parse(response.choices?.[0]?.message?.content ?? ''); } catch { parsed = null; }
-    output.validClauseJson = Boolean(parsed && Array.isArray(parsed.clauses));
-    output.clauseCount = Array.isArray(parsed?.clauses) ? parsed.clauses.length : null;
+    let validated = null;
+    try { validated = validateClauseOutput(parsed, promptChunks); } catch {}
+    output.validClauseJson = Array.isArray(validated);
+    output.clauseCount = Array.isArray(validated) ? validated.length : null;
+    output.returnedReferenceIds = Array.isArray(parsed?.clauses)
+      ? parsed.clauses.flatMap((clause) => Array.isArray(clause?.sourceChunks) ? clause.sourceChunks : []).slice(0, 1152) : [];
+    output.mappedStoredChunkIndexes = Array.isArray(validated)
+      ? [...new Set(validated.flatMap((clause) => clause.sourceChunks))].sort((a, b) => a - b) : [];
     console.log(JSON.stringify(output));
     return output;
   } catch (error) {
-    request.failureMetadata = metadata(error);
+    request.failureMetadata = metadata(error, promptChunks);
     console.log(JSON.stringify(summarize(request, null, name)));
     return null;
   }
@@ -129,7 +172,7 @@ async function main() {
     ? cases.filter(([name]) => name === selectedCase)
     : cases;
   const groq = createGroqClient();
-  for (const [name, messages, extras] of selectedCases) await run(groq, name, messages, extras);
+  for (const [name, messages, extras] of selectedCases) await run(groq, name, messages, chunks, extras);
 }
 
 main().catch((error) => {

@@ -6,6 +6,11 @@ const sourceChunksSchema = {
   items: { type: 'integer' },
 };
 
+const clauseSourceReferencesSchema = {
+  type: 'array',
+  items: { type: 'string' },
+};
+
 const RISK_RESPONSE_SCHEMA = Object.freeze({
   type: 'object',
   additionalProperties: false,
@@ -45,7 +50,7 @@ const CLAUSE_RESPONSE_SCHEMA = Object.freeze({
           title: { type: 'string' },
           summary: { type: 'string' },
           text: { type: 'string' },
-          sourceChunks: sourceChunksSchema,
+          sourceChunks: clauseSourceReferencesSchema,
         },
         required: ['type', 'title', 'summary', 'text', 'sourceChunks'],
       },
@@ -58,6 +63,36 @@ const strictJsonResponseFormat = (name, schema) => ({
   type: 'json_schema',
   json_schema: { name, strict: true, schema },
 });
+
+function createClauseResponseSchema(referenceIds) {
+  if (!Array.isArray(referenceIds) || referenceIds.length === 0 ||
+      referenceIds.some((id) => typeof id !== 'string' || !/^CHUNK_[A-Z]+\d+$/.test(id)) ||
+      new Set(referenceIds).size !== referenceIds.length) {
+    throw new Error('Clause schema requires unique valid source reference IDs.');
+  }
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      clauses: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            type: { type: 'string', enum: [...CLAUSE_RESPONSE_SCHEMA.properties.clauses.items.properties.type.enum] },
+            title: { type: 'string' },
+            summary: { type: 'string' },
+            text: { type: 'string' },
+            sourceChunks: { type: 'array', items: { type: 'string', enum: [...referenceIds] } },
+          },
+          required: ['type', 'title', 'summary', 'text', 'sourceChunks'],
+        },
+      },
+    },
+    required: ['clauses'],
+  };
+}
 
 function getSchemaRequestDiagnostics(model, responseFormat) {
   const schema = responseFormat?.json_schema?.schema;
@@ -89,6 +124,7 @@ function getSchemaRequestDiagnostics(model, responseFormat) {
 module.exports = {
   RISK_RESPONSE_SCHEMA,
   CLAUSE_RESPONSE_SCHEMA,
+  createClauseResponseSchema,
   strictJsonResponseFormat,
   getSchemaRequestDiagnostics,
 };

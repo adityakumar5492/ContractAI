@@ -2,10 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { RISK_CATEGORIES, RISK_SEVERITIES } = require('../src/risk.config');
 const { CLAUSE_TYPES } = require('../src/clause.config');
-const { RISK_RESPONSE_SCHEMA, CLAUSE_RESPONSE_SCHEMA, strictJsonResponseFormat, getSchemaRequestDiagnostics } = require('../src/groq-response-schemas');
+const { RISK_RESPONSE_SCHEMA, CLAUSE_RESPONSE_SCHEMA, createClauseResponseSchema, strictJsonResponseFormat, getSchemaRequestDiagnostics } = require('../src/groq-response-schemas');
 const { GROQ_MODEL } = require('../src/rag.config');
 const { validateRiskFindings, parseRiskJson } = require('../src/risk-analyzer');
-const { validateClauseOutput, parseClauseJson, buildPromptChunks, buildUserPrompt } = require('../src/clause-extractor');
+const { validateClauseOutput, parseClauseJson, buildPromptChunks, buildUserPrompt, getClauseReferenceDiagnostics } = require('../src/clause-extractor');
 
 const clause = {
   type: 'LIABILITY',
@@ -41,6 +41,16 @@ test('strict Groq response formats require the complete backend response shapes'
     [{ type: 'string' }, { type: 'null' }]);
   assert.equal(RISK_RESPONSE_SCHEMA.properties.findings.items.properties.sourceChunks.items.type, 'integer');
   assert.deepEqual(CLAUSE_RESPONSE_SCHEMA.properties.clauses.items.properties.type.enum, CLAUSE_TYPES);
+  assert.equal(CLAUSE_RESPONSE_SCHEMA.properties.clauses.items.properties.sourceChunks.items.type, 'string');
+});
+
+test('per-request strict clause schema enumerates only supplied stable reference IDs', () => {
+  const ids = ['CHUNK_A1', 'CHUNK_B2'];
+  const sourceSchema = createClauseResponseSchema(ids).properties.clauses.items.properties.sourceChunks;
+  assert.equal(sourceSchema.type, 'array');
+  assert.equal(sourceSchema.items.type, 'string');
+  assert.deepEqual(sourceSchema.items.enum, ids);
+  assert.throws(() => createClauseResponseSchema(['CHUNK_A1', 'CHUNK_A1']), /unique valid/);
 });
 
 test('clause schema uses only supported strict keywords and closes every object', () => {
@@ -84,43 +94,57 @@ test('malformed and incomplete risk responses fail closed before persistence', (
   assert.throws(() => validateRiskFindings({ findings: [{ ...finding, evidence: 'not in supplied text' }] }, [clause]), /not verbatim/);
 });
 
-test('clause source references are zero-based prompt positions and map back to stored chunk indexes', () => {
-  const responseClause = { ...clause, sourceChunks: [0] };
+test('clause source references use exact stable IDs and map back to stored chunk indexes', () => {
   const promptChunks = buildPromptChunks([{ chunkIndex: 12, text: clause.text }]);
+  const responseClause = { ...clause, sourceChunks: [promptChunks[0].referenceId] };
   const prompt = buildUserPrompt('contract-1', promptChunks);
-  assert.match(prompt, /zero-based referenceIndex/);
-  assert.match(prompt, /"referenceIndex":0/);
+  assert.match(prompt, /exact referenceId values/);
+  assert.match(prompt, /"referenceId":"CHUNK_M13"/);
   assert.deepEqual(validateClauseOutput({ clauses: [responseClause] }, promptChunks), [
     { ...responseClause, sourceChunks: [12] },
   ]);
   assert.deepEqual(validateClauseOutput({ clauses: [] }, []), []);
   assert.deepEqual(parseClauseJson(JSON.stringify({ clauses: [clause] })), { clauses: [clause] });
   assert.throws(() => parseClauseJson(`{"clauses":[`), /malformed clause JSON/);
-  assert.throws(() => validateClauseOutput({ clauses: [{ ...clause, sourceChunks: ['0'] }] }, promptChunks), /invalid source chunk references/);
+  assert.throws(() => validateClauseOutput({ clauses: [{ ...clause, sourceChunks: ['CHUNK_Z99'] }] }, promptChunks), /invalid source chunk references/);
+  assert.throws(() => validateClauseOutput({ clauses: [{ ...clause, sourceChunks: ['CHUNK_A1', 'CHUNK_A1'] }] }, promptChunks), /invalid source chunk references/);
+  assert.throws(() => validateClauseOutput({ clauses: [{ ...clause, sourceChunks: [] }] }, promptChunks), /invalid source chunk references/);
   assert.throws(() => validateClauseOutput({ clauses: [{ ...clause, type: 'UNKNOWN' }] }, promptChunks), /unsupported type/);
 });
 
-test('one-based and out-of-range references fail closed without substituting another chunk', () => {
+test('unknown IDs fail closed and gaps in stored chunk indexes do not affect prompt references', () => {
   const promptChunks = buildPromptChunks([
     { chunkIndex: 20, text: 'First clause text.' },
     { chunkIndex: 40, text: 'Second clause text.' },
   ]);
   const secondClause = { ...clause, text: 'Second clause text.' };
-  assert.deepEqual(validateClauseOutput({ clauses: [{ ...secondClause, sourceChunks: [1] }] }, promptChunks)[0].sourceChunks, [40]);
-  // In a two-item list, [2] is a common one-based reference to item two. It is
-  // outside the canonical zero-based range and must be rejected.
-  assert.throws(() => validateClauseOutput({ clauses: [{ ...secondClause, sourceChunks: [2] }] }, promptChunks), /invalid source chunk references/);
-  assert.throws(() => validateClauseOutput({ clauses: [{ ...secondClause, sourceChunks: [99] }] }, promptChunks), /invalid source chunk references/);
+  assert.deepEqual(promptChunks.map((chunk) => chunk.referenceId), ['CHUNK_U21', 'CHUNK_O41']);
+  assert.deepEqual(validateClauseOutput({ clauses: [{ ...secondClause, sourceChunks: ['CHUNK_O41'] }] }, promptChunks)[0].sourceChunks, [40]);
+  assert.throws(() => validateClauseOutput({ clauses: [{ ...secondClause, sourceChunks: ['CHUNK_T20'] }] }, promptChunks), /invalid source chunk references/);
 });
 
-test('prompt-order references preserve stable stored indexes when chunks are reordered', () => {
+test('reordered chunks retain ID mappings and separate clauses may cite the same chunk', () => {
   const promptChunks = buildPromptChunks([
     { documentId: 'contract-1', chunkIndex: 9, text: 'Later stored chunk has this exact clause.' },
     { documentId: 'contract-1', chunkIndex: 3, text: 'Earlier stored chunk has different text.' },
   ]);
   const prompt = buildUserPrompt('contract-1', promptChunks);
   assert.ok(prompt.indexOf('Later stored chunk') < prompt.indexOf('Earlier stored chunk'));
-  const response = { clauses: [{ ...clause, text: 'Later stored chunk has this exact clause.', sourceChunks: [0] }] };
-  assert.deepEqual(validateClauseOutput(response, promptChunks)[0].sourceChunks, [9]);
-  assert.throws(() => validateClauseOutput({ clauses: [{ ...response.clauses[0], sourceChunks: [1] }] }, promptChunks), /not verbatim/);
+  assert.deepEqual(promptChunks.map((chunk) => [chunk.referenceId, chunk.chunkIndex]), [['CHUNK_J10', 9], ['CHUNK_D4', 3]]);
+  const response = { clauses: [
+    { ...clause, text: 'Later stored chunk has this exact clause.', sourceChunks: ['CHUNK_J10'] },
+    { ...clause, title: 'Second supported clause', text: 'Later stored chunk has this exact clause.', sourceChunks: ['CHUNK_J10'] },
+  ] };
+  assert.deepEqual(validateClauseOutput(response, promptChunks).map((item) => item.sourceChunks), [[9], [9]]);
+  assert.throws(() => validateClauseOutput({ clauses: [{ ...response.clauses[0], sourceChunks: ['CHUNK_D4'] }] }, promptChunks), /not verbatim/);
+});
+
+test('reference diagnostics expose IDs only and omit arbitrary response text', () => {
+  const chunks = buildPromptChunks([{ chunkIndex: 11, text: 'private synthetic clause contents' }]);
+  const diagnostics = getClauseReferenceDiagnostics({ clauses: [
+    { sourceChunks: ['CHUNK_L12', 'CHUNK_Z99', 'private synthetic clause contents'] },
+  ] }, chunks);
+  assert.deepEqual(diagnostics.allowedReferenceIds, ['CHUNK_L12']);
+  assert.deepEqual(diagnostics.returnedReferenceIds, ['CHUNK_L12', 'CHUNK_Z99', '[invalid-format]']);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /private synthetic clause contents/);
 });

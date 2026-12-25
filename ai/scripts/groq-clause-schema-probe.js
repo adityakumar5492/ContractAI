@@ -1,8 +1,8 @@
 const { createGroqClient } = require('../src/rag-generator');
 const { GROQ_MODEL } = require('../src/rag.config');
 const { MAX_COMPLETION_TOKENS } = require('../src/clause.config');
-const { CLAUSE_RESPONSE_SCHEMA, strictJsonResponseFormat, getSchemaRequestDiagnostics } = require('../src/groq-response-schemas');
-const { SYSTEM_PROMPT, buildUserPrompt } = require('../src/clause-extractor');
+const { CLAUSE_RESPONSE_SCHEMA, createClauseResponseSchema, strictJsonResponseFormat, getSchemaRequestDiagnostics } = require('../src/groq-response-schemas');
+const { SYSTEM_PROMPT, buildPromptChunks, buildUserPrompt } = require('../src/clause-extractor');
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
@@ -22,7 +22,7 @@ function errorMetadata(error) {
 
 async function probe(groq, name, schema, expectedProperty = 'clauses', messages = [
   { role: 'system', content: 'Return the requested JSON object. This is a schema connectivity test.' },
-  { role: 'user', content: 'Return one clause: type NOTICE, title Notice, summary Written notice required, text The vendor must provide written notice at least 30 days before termination., sourceChunks [1].' },
+  { role: 'user', content: 'Return one clause: type NOTICE, title Notice, summary Written notice required, text The vendor must provide written notice at least 30 days before termination., sourceChunks ["CHUNK_A1"].' },
 ], requireClause = expectedProperty === 'clauses') {
   const responseFormat = strictJsonResponseFormat(name, schema);
   const diagnostics = getSchemaRequestDiagnostics(GROQ_MODEL, responseFormat);
@@ -33,6 +33,7 @@ async function probe(groq, name, schema, expectedProperty = 'clauses', messages 
       response_format: responseFormat,
       temperature: 0,
       max_completion_tokens: MAX_COMPLETION_TOKENS,
+      reasoning_effort: 'low',
     });
     let parsed;
     try { parsed = JSON.parse(completion.choices?.[0]?.message?.content ?? ''); } catch { parsed = null; }
@@ -78,21 +79,23 @@ async function main() {
     return;
   }
 
-  const exactOk = await probe(groq, 'contract_clauses', CLAUSE_RESPONSE_SCHEMA);
+  const syntheticChunk = {
+    documentId: 'schema-probe-document',
+    chunkIndex: 1,
+    text: 'The vendor must provide written notice at least 30 days before termination.',
+  };
+  const promptChunks = buildPromptChunks([syntheticChunk]);
+  const clauseSchema = createClauseResponseSchema(promptChunks.map((chunk) => chunk.referenceId));
+  const exactOk = await probe(groq, 'contract_clauses', clauseSchema);
   if (exactOk) {
-    const syntheticChunk = {
-      documentId: 'schema-probe-document',
-      chunkIndex: 1,
-      text: 'The vendor must provide written notice at least 30 days before termination.',
-    };
     const actualPromptOk = await probe(
       groq,
       'contract_clauses',
-      CLAUSE_RESPONSE_SCHEMA,
+      clauseSchema,
       'clauses',
       [
         { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: buildUserPrompt(syntheticChunk.documentId, [syntheticChunk]) },
+        { role: 'user', content: buildUserPrompt(syntheticChunk.documentId, promptChunks) },
       ],
       true,
     );
@@ -113,15 +116,15 @@ async function main() {
     return;
   }
 
-  const noInteger = clone(noEnums);
-  noInteger.properties.clauses.items.properties.sourceChunks.items.type = 'number';
-  const noIntegerOk = await probe(groq, 'clause_schema_without_integer_constraint', noInteger);
-  if (noIntegerOk) {
-    console.log(JSON.stringify({ result: 'integer_item_constraint_is_incompatible' }));
+  const noReferenceEnum = clone(clauseSchema);
+  delete noReferenceEnum.properties.clauses.items.properties.sourceChunks.items.enum;
+  const noReferenceEnumOk = await probe(groq, 'clause_schema_without_reference_id_enum', noReferenceEnum);
+  if (noReferenceEnumOk) {
+    console.log(JSON.stringify({ result: 'reference_id_enum_is_incompatible' }));
     process.exitCode = 1;
     return;
   }
-  console.log(JSON.stringify({ result: 'minimal_succeeded_but_clause_schema_still_failed_after_enum_and_integer_removal' }));
+  console.log(JSON.stringify({ result: 'minimal_succeeded_but_clause_schema_still_failed_after_type_enum_and_reference_enum_removal' }));
   process.exitCode = 1;
 }
 

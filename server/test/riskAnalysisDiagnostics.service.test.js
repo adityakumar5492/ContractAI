@@ -88,3 +88,27 @@ test("Groq failure logs safe outgoing schema and response diagnostics", (t) => {
   assert.equal(record.responseMetadata.schemaCode, "json_validate_failed");
   assert.doesNotMatch(JSON.stringify(record), /contract contents|failed_generation:/i);
 });
+
+test("invalid clause source references log only safe returned and allowed IDs", (t) => {
+  let record;
+  t.mock.method(console, "error", (message) => { record = JSON.parse(message); });
+  const failure = Object.assign(new Error("invalid clause source references"), {
+    code: "GROQ_RESPONSE_INVALID",
+    referenceDiagnostics: {
+      allowedReferenceIds: ["CHUNK_A1", "CHUNK_B2"],
+      returnedReferenceIds: ["CHUNK_A1", "CHUNK_Z99", "confidential contract text"],
+      returnedReferenceCount: 3,
+      truncated: false,
+    },
+  });
+
+  logRiskAnalysisFailure({ error: failure, stage: "groq_response_validation", contractId: "contract-4" });
+
+  assert.deepEqual(record.referenceDiagnostics, {
+    allowedReferenceIds: ["CHUNK_A1", "CHUNK_B2"],
+    returnedReferenceIds: ["CHUNK_A1", "CHUNK_Z99", "[invalid-format]"],
+    returnedReferenceCount: 3,
+    truncated: false,
+  });
+  assert.doesNotMatch(JSON.stringify(record), /confidential contract text/);
+});
