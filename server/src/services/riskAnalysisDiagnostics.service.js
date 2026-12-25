@@ -40,6 +40,30 @@ const sanitizeReferenceDiagnostics = (diagnostics) => {
   };
 };
 
+const sanitizeEvidenceDiagnostics = (diagnostics) => {
+  if (!Array.isArray(diagnostics)) return null;
+  const allowedReasons = new Set([
+    "empty_quote",
+    "invalid_clause_fields",
+    "empty_source_references",
+    "duplicate_source_references",
+    "unknown_source_reference",
+    "invalid_source_references",
+    "no_source_span_after_allowed_normalization",
+  ]);
+  return diagnostics.slice(0, 48).map((item) => ({
+    clauseIndex: Number.isInteger(item?.clauseIndex) && item.clauseIndex >= 0 ? item.clauseIndex : null,
+    citedChunkIds: Array.isArray(item?.citedChunkIds)
+      ? item.citedChunkIds.slice(0, 48).map((id) => typeof id === "string" && /^CHUNK_[A-Z]+\d{1,3}$/.test(id)
+        ? id : "[invalid-format]") : [],
+    quotedTextLength: Number.isInteger(item?.quotedTextLength) && item.quotedTextLength >= 0
+      ? Math.min(item.quotedTextLength, 24000) : 0,
+    whitespaceNormalizedMatch: item?.whitespaceNormalizedMatch === true,
+    typographyNormalizedMatch: item?.typographyNormalizedMatch === true,
+    mismatchReason: allowedReasons.has(item?.mismatchReason) ? item.mismatchReason : null,
+  }));
+};
+
 export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
   const chain = getCauseChain(error);
   const root = chain.at(-1) || error;
@@ -47,6 +71,7 @@ export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
   const providerCode = providerError?.code || root?.code || null;
   const requestDiagnostics = chain.map((item) => item?.requestDiagnostics).find(Boolean) || null;
   const referenceDiagnostics = chain.map((item) => item?.referenceDiagnostics).find(Boolean) || null;
+  const evidenceDiagnostics = chain.map((item) => item?.evidenceDiagnostics).find(Boolean) || null;
   const failedGenerationFieldPresent = Boolean(
     providerError && Object.prototype.hasOwnProperty.call(providerError, "failed_generation"),
   );
@@ -70,6 +95,7 @@ export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
     failedGenerationCharacters,
     requestDiagnostics,
     referenceDiagnostics: sanitizeReferenceDiagnostics(referenceDiagnostics),
+    evidenceDiagnostics: sanitizeEvidenceDiagnostics(evidenceDiagnostics),
     responseMetadata: {
       status: root?.status ?? null,
       type: providerError?.type ?? null,

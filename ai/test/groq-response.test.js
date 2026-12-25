@@ -5,7 +5,7 @@ const { CLAUSE_TYPES } = require('../src/clause.config');
 const { RISK_RESPONSE_SCHEMA, CLAUSE_RESPONSE_SCHEMA, createClauseResponseSchema, strictJsonResponseFormat, getSchemaRequestDiagnostics } = require('../src/groq-response-schemas');
 const { GROQ_MODEL } = require('../src/rag.config');
 const { validateRiskFindings, parseRiskJson } = require('../src/risk-analyzer');
-const { validateClauseOutput, parseClauseJson, buildPromptChunks, buildUserPrompt, getClauseReferenceDiagnostics } = require('../src/clause-extractor');
+const { validateClauseOutput, parseClauseJson, buildPromptChunks, buildUserPrompt, getClauseReferenceDiagnostics, getClauseEvidenceDiagnostics } = require('../src/clause-extractor');
 
 const clause = {
   type: 'LIABILITY',
@@ -178,6 +178,56 @@ test('a quote must occur wholly within one of its cited chunks', () => {
   assert.throws(() => validateClauseOutput({ clauses: [{
     ...combinedOnly, quotedText: 'Notice must be given within 48 hours.', sourceChunks: [chunks[0].referenceId],
   }] }, chunks), /not verbatim/);
+});
+
+test('typographic quote and dash differences recover the exact source span deterministically', () => {
+  const sourceQuote = 'Provider shall provide “prompt” notice — within 30 days.';
+  const chunks = buildPromptChunks([{ chunkIndex: 14, text: `Section 4. ${sourceQuote} Other terms apply.` }]);
+  const parsed = { clauses: [{
+    type: 'NOTICE', title: 'Notice timing', summary: 'Notice must be prompt and given within thirty days.',
+    quotedText: 'Provider shall provide "prompt" notice - within 30 days.',
+    sourceChunks: [chunks[0].referenceId],
+  }] };
+  const [validated] = validateClauseOutput(parsed, chunks);
+  assert.equal(validated.quotedText, sourceQuote);
+  assert.deepEqual(validated.sourceChunks, [14]);
+});
+
+test('paraphrased and fabricated quotations fail closed and produce safe diagnostics', () => {
+  const sourceQuote = 'The supplier shall notify the customer within 48 hours after discovery.';
+  const chunks = buildPromptChunks([{ chunkIndex: 4, text: sourceQuote }]);
+  const parsed = { clauses: [{
+    type: 'NOTICE', title: 'Incident notice', summary: 'The supplier has two days to report an incident.',
+    quotedText: 'The supplier must tell the customer within two days of discovering an incident.',
+    sourceChunks: [chunks[0].referenceId],
+  }] };
+  assert.throws(() => validateClauseOutput(parsed, chunks), /not verbatim/);
+  const [diagnostic] = getClauseEvidenceDiagnostics(parsed, chunks);
+  assert.deepEqual(diagnostic, {
+    clauseIndex: 0,
+    citedChunkIds: ['CHUNK_E5'],
+    quotedTextLength: parsed.clauses[0].quotedText.length,
+    whitespaceNormalizedMatch: false,
+    typographyNormalizedMatch: false,
+    mismatchReason: 'no_source_span_after_allowed_normalization',
+  });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /two days|supplier must tell/);
+
+  const fabricated = { clauses: [{ ...parsed.clauses[0], quotedText: 'The supplier is always liable.' }] };
+  assert.throws(() => validateClauseOutput(fabricated, chunks), /not verbatim/);
+});
+
+test('failed recovery diagnostics include clause index, safe IDs, quote length, and no quote contents', () => {
+  const chunks = buildPromptChunks([{ chunkIndex: 2, text: 'The customer may terminate with written notice.' }]);
+  const parsed = { clauses: [{ ...clause, quotedText: 'Sensitive invented quotation.', sourceChunks: [chunks[0].referenceId] }] };
+  assert.throws(() => validateClauseOutput(parsed, chunks), /not verbatim/);
+  const diagnostics = getClauseEvidenceDiagnostics(parsed, chunks);
+  assert.equal(diagnostics[0].clauseIndex, 0);
+  assert.deepEqual(diagnostics[0].citedChunkIds, ['CHUNK_C3']);
+  assert.equal(diagnostics[0].quotedTextLength, 'Sensitive invented quotation.'.length);
+  assert.equal(diagnostics[0].whitespaceNormalizedMatch, false);
+  assert.equal(diagnostics[0].mismatchReason, 'no_source_span_after_allowed_normalization');
+  assert.doesNotMatch(JSON.stringify(diagnostics), /Sensitive invented quotation/);
 });
 
 test('reference diagnostics expose IDs only and omit arbitrary response text', () => {

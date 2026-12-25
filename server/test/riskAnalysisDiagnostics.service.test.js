@@ -112,3 +112,31 @@ test("invalid clause source references log only safe returned and allowed IDs", 
   });
   assert.doesNotMatch(JSON.stringify(record), /confidential contract text/);
 });
+
+test("clause evidence failures log safe mismatch diagnostics without quoted contents", (t) => {
+  let record;
+  t.mock.method(console, "error", (message) => { record = JSON.parse(message); });
+  const failure = Object.assign(new Error("invalid clause evidence"), {
+    code: "GROQ_RESPONSE_INVALID",
+    evidenceDiagnostics: [{
+      clauseIndex: 3,
+      citedChunkIds: ["CHUNK_D4", "arbitrary contract text"],
+      quotedTextLength: 72,
+      whitespaceNormalizedMatch: false,
+      typographyNormalizedMatch: false,
+      mismatchReason: "no_source_span_after_allowed_normalization",
+    }],
+  });
+
+  logRiskAnalysisFailure({ error: failure, stage: "groq_response_validation", contractId: "contract-5" });
+
+  assert.deepEqual(record.evidenceDiagnostics, [{
+    clauseIndex: 3,
+    citedChunkIds: ["CHUNK_D4", "[invalid-format]"],
+    quotedTextLength: 72,
+    whitespaceNormalizedMatch: false,
+    typographyNormalizedMatch: false,
+    mismatchReason: "no_source_span_after_allowed_normalization",
+  }]);
+  assert.doesNotMatch(JSON.stringify(record), /arbitrary contract text/);
+});
