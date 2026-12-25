@@ -45,7 +45,7 @@ function metadata(error, promptChunks) {
     ? failedDocument.clauses.flatMap((clause) => Array.isArray(clause?.sourceChunks) ? clause.sourceChunks : []) : [];
   const safeId = (value) => typeof value === 'string' && /^CHUNK_[A-Z]+\d{1,3}$/.test(value)
     ? value : '[invalid-format]';
-  const requiredClauseKeys = ['type', 'title', 'summary', 'text', 'sourceChunks'];
+  const requiredClauseKeys = ['type', 'title', 'summary', 'quotedText', 'sourceChunks'];
   const allowedIds = new Set(promptChunks.map((chunk) => chunk.referenceId));
   const clauseDiagnostics = Array.isArray(failedDocument?.clauses)
     ? failedDocument.clauses.slice(0, 48).map((clause) => {
@@ -58,8 +58,8 @@ function metadata(error, promptChunks) {
         titleCharacters: typeof clause?.title === 'string' ? clause.title.length : null,
         summaryType: typeof clause?.summary,
         summaryCharacters: typeof clause?.summary === 'string' ? clause.summary.length : null,
-        textType: typeof clause?.text,
-        textCharacters: typeof clause?.text === 'string' ? clause.text.length : null,
+        quotedTextType: typeof clause?.quotedText,
+        quotedTextCharacters: typeof clause?.quotedText === 'string' ? clause.quotedText.length : null,
         sourceChunksArray: Array.isArray(clause?.sourceChunks),
         sourceReferenceIds: refs.map(safeId),
         allReferencesAllowed: refs.every((id) => typeof id === 'string' && allowedIds.has(id)),
@@ -138,6 +138,9 @@ async function run(groq, name, messages, promptChunks, extras = {}) {
     try { validated = validateClauseOutput(parsed, promptChunks); } catch {}
     output.validClauseJson = Array.isArray(validated);
     output.clauseCount = Array.isArray(validated) ? validated.length : null;
+    output.allQuotesBackendValidated = Array.isArray(validated);
+    output.summaryDiffersFromQuote = Array.isArray(validated)
+      ? validated.some((clause) => clause.summary !== clause.quotedText) : null;
     output.returnedReferenceIds = Array.isArray(parsed?.clauses)
       ? parsed.clauses.flatMap((clause) => Array.isArray(clause?.sourceChunks) ? clause.sourceChunks : []).slice(0, 1152) : [];
     output.mappedStoredChunkIndexes = Array.isArray(validated)

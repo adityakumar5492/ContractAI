@@ -22,7 +22,7 @@ function errorMetadata(error) {
 
 async function probe(groq, name, schema, expectedProperty = 'clauses', messages = [
   { role: 'system', content: 'Return the requested JSON object. This is a schema connectivity test.' },
-  { role: 'user', content: 'Return one clause: type NOTICE, title Notice, summary Written notice required, text The vendor must provide written notice at least 30 days before termination., sourceChunks ["CHUNK_A1"].' },
+  { role: 'user', content: 'Return one clause: type NOTICE, title Notice, summary Written notice required, quotedText The vendor must provide written notice at least 30 days before termination., sourceChunks ["CHUNK_A1"].' },
 ], requireClause = expectedProperty === 'clauses') {
   const responseFormat = strictJsonResponseFormat(name, schema);
   const diagnostics = getSchemaRequestDiagnostics(GROQ_MODEL, responseFormat);

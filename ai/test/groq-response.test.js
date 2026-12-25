@@ -11,7 +11,7 @@ const clause = {
   type: 'LIABILITY',
   title: 'Liability cap',
   summary: 'No cap is specified.',
-  text: 'The customer has unlimited liability.',
+  quotedText: 'The customer has unlimited liability.',
   sourceChunks: [2],
 };
 
@@ -75,7 +75,7 @@ test('clause schema uses only supported strict keywords and closes every object'
     strict: true,
     objectShapes: [
       { path: '$', properties: ['clauses'], required: ['clauses'], additionalProperties: false },
-      { path: '$.clauses[]', properties: ['type', 'title', 'summary', 'text', 'sourceChunks'], required: ['type', 'title', 'summary', 'text', 'sourceChunks'], additionalProperties: false },
+      { path: '$.clauses[]', properties: ['type', 'title', 'summary', 'quotedText', 'sourceChunks'], required: ['type', 'title', 'summary', 'quotedText', 'sourceChunks'], additionalProperties: false },
     ],
   });
 });
@@ -95,7 +95,7 @@ test('malformed and incomplete risk responses fail closed before persistence', (
 });
 
 test('clause source references use exact stable IDs and map back to stored chunk indexes', () => {
-  const promptChunks = buildPromptChunks([{ chunkIndex: 12, text: clause.text }]);
+  const promptChunks = buildPromptChunks([{ chunkIndex: 12, text: clause.quotedText }]);
   const responseClause = { ...clause, sourceChunks: [promptChunks[0].referenceId] };
   const prompt = buildUserPrompt('contract-1', promptChunks);
   assert.match(prompt, /exact referenceId values/);
@@ -117,7 +117,7 @@ test('unknown IDs fail closed and gaps in stored chunk indexes do not affect pro
     { chunkIndex: 20, text: 'First clause text.' },
     { chunkIndex: 40, text: 'Second clause text.' },
   ]);
-  const secondClause = { ...clause, text: 'Second clause text.' };
+  const secondClause = { ...clause, quotedText: 'Second clause text.' };
   assert.deepEqual(promptChunks.map((chunk) => chunk.referenceId), ['CHUNK_U21', 'CHUNK_O41']);
   assert.deepEqual(validateClauseOutput({ clauses: [{ ...secondClause, sourceChunks: ['CHUNK_O41'] }] }, promptChunks)[0].sourceChunks, [40]);
   assert.throws(() => validateClauseOutput({ clauses: [{ ...secondClause, sourceChunks: ['CHUNK_T20'] }] }, promptChunks), /invalid source chunk references/);
@@ -132,11 +132,52 @@ test('reordered chunks retain ID mappings and separate clauses may cite the same
   assert.ok(prompt.indexOf('Later stored chunk') < prompt.indexOf('Earlier stored chunk'));
   assert.deepEqual(promptChunks.map((chunk) => [chunk.referenceId, chunk.chunkIndex]), [['CHUNK_J10', 9], ['CHUNK_D4', 3]]);
   const response = { clauses: [
-    { ...clause, text: 'Later stored chunk has this exact clause.', sourceChunks: ['CHUNK_J10'] },
-    { ...clause, title: 'Second supported clause', text: 'Later stored chunk has this exact clause.', sourceChunks: ['CHUNK_J10'] },
+    { ...clause, quotedText: 'Later stored chunk has this exact clause.', sourceChunks: ['CHUNK_J10'] },
+    { ...clause, title: 'Second supported clause', quotedText: 'Later stored chunk has this exact clause.', sourceChunks: ['CHUNK_J10'] },
   ] };
   assert.deepEqual(validateClauseOutput(response, promptChunks).map((item) => item.sourceChunks), [[9], [9]]);
   assert.throws(() => validateClauseOutput({ clauses: [{ ...response.clauses[0], sourceChunks: ['CHUNK_D4'] }] }, promptChunks), /not verbatim/);
+});
+
+test('summary may differ from the verbatim quote; quote validation allows whitespace normalization only', () => {
+  const chunks = buildPromptChunks([
+    { chunkIndex: 5, text: 'The supplier shall notify the customer within 48 hours after discovery.' },
+    { chunkIndex: 11, text: 'The customer may terminate for an uncured material breach.' },
+  ]);
+  const response = { clauses: [{
+    type: 'NOTICE',
+    title: 'Security incident notice',
+    summary: 'The supplier has a two day deadline to report a discovered incident.',
+    quotedText: 'The supplier shall notify the customer within 48   hours after discovery.',
+    sourceChunks: [chunks[0].referenceId],
+  }] };
+  const validated = validateClauseOutput(response, chunks);
+  assert.equal(validated[0].summary, response.clauses[0].summary);
+  assert.equal(validated[0].quotedText, response.clauses[0].quotedText);
+  assert.deepEqual(validated[0].sourceChunks, [5]);
+
+  assert.throws(() => validateClauseOutput({ clauses: [{
+    ...response.clauses[0], quotedText: 'the supplier shall notify the customer within 48 hours after discovery.',
+  }] }, chunks), /not verbatim/);
+  assert.throws(() => validateClauseOutput({ clauses: [{
+    ...response.clauses[0], quotedText: '   ',
+  }] }, chunks), /missing or invalid text fields/);
+});
+
+test('a quote must occur wholly within one of its cited chunks', () => {
+  const chunks = buildPromptChunks([
+    { chunkIndex: 2, text: 'The supplier shall notify the customer.' },
+    { chunkIndex: 8, text: 'Notice must be given within 48 hours.' },
+  ]);
+  const combinedOnly = {
+    type: 'NOTICE', title: 'Notice', summary: 'A timely notice is required.',
+    quotedText: 'The supplier shall notify the customer. Notice must be given within 48 hours.',
+    sourceChunks: chunks.map((chunk) => chunk.referenceId),
+  };
+  assert.throws(() => validateClauseOutput({ clauses: [combinedOnly] }, chunks), /not verbatim/);
+  assert.throws(() => validateClauseOutput({ clauses: [{
+    ...combinedOnly, quotedText: 'Notice must be given within 48 hours.', sourceChunks: [chunks[0].referenceId],
+  }] }, chunks), /not verbatim/);
 });
 
 test('reference diagnostics expose IDs only and omit arbitrary response text', () => {
