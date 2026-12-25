@@ -3,6 +3,7 @@ import test from "node:test";
 import fs from "node:fs/promises";
 
 import pool from "../src/config/db.js";
+import supabase from "../src/config/supabase.js";
 import {
   deletePolicy,
   getPolicies,
@@ -63,6 +64,7 @@ test("policy upload requires a document before opening a database transaction", 
 });
 
 test("policy upload derives company and creator from authenticated context and omits file key", async (t) => {
+  t.mock.method(supabase.storage, "from", () => ({ upload: async (path) => ({ data: { path }, error: null }) }));
   const clientCalls = [];
   const createdPolicy = {
     id: "policy-created",
@@ -77,14 +79,17 @@ test("policy upload derives company and creator from authenticated context and o
     async query(sql, params = []) {
       clientCalls.push({ sql, params });
       if (sql.includes("INSERT INTO policies")) return { rows: [createdPolicy] };
+      if (sql.includes("SELECT id FROM policies")) return { rows: [{ id: createdPolicy.id }] };
       return { rows: [] };
     },
     release() {},
   };
 
-  t.mock.method(fs, "mkdir", async () => {});
-  t.mock.method(fs, "writeFile", async () => {});
-  t.mock.method(fs, "unlink", async () => {});
+  const ingestion = await import("../src/services/aiIngestion.service.js");
+  t.mock.method(ingestion.default, "ingestContractDocument", async (_buffer, options) => ({
+    documentId: options.documentId, chunkCount: 1,
+    chunks: [{ chunkIndex: 0, content: "policy chunk" }],
+  }));
   t.mock.method(pool, "connect", async () => client);
 
   const response = makeResponse();
@@ -184,7 +189,7 @@ test("policy deletion removes database row transactionally and cleans only its p
   const filePath = `${process.cwd()}\\uploads\\policies\\stored-policy.pdf`;
   t.mock.method(fs, "realpath", async (value) => value);
   t.mock.method(fs, "lstat", async () => ({ isSymbolicLink: () => false }));
-  t.mock.method(fs, "unlink", async (value) => { calls.push({ sql: "UNLINK", params: [value] }); });
+  t.mock.method(supabase.storage, "from", () => ({ remove: async ([value]) => { calls.push({ sql: "REMOVE", params: [value] }); return { data: {}, error: null }; } }));
   t.mock.method(pool, "connect", async () => ({
     async query(sql, params) {
       const normalized = sql.replace(/\s+/g, " ").trim();
@@ -209,7 +214,7 @@ test("policy deletion removes database row transactionally and cleans only its p
   assert.ok(calls.some(({ sql }) => sql.startsWith("DELETE FROM policies")));
   assert.ok(calls.some(({ sql }) => sql.startsWith("INSERT INTO audit_logs")));
   assert.ok(calls.some(({ sql }) => sql === "COMMIT"));
-  assert.ok(calls.some(({ sql, params }) => sql === "UNLINK" && params[0] === filePath));
+  assert.ok(calls.some(({ sql, params }) => sql === "REMOVE" && params[0] === "uploads/policies/stored-policy.pdf"));
   assert.ok(!calls.some(({ sql }) => sql.startsWith("DELETE FROM policy_chunks")));
 });
 

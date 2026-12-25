@@ -169,6 +169,9 @@ async function extractContractClauses(documentId, options = {}) {
   try {
     for (const query of CLAUSE_RETRIEVAL_QUERIES) {
       const results = await searchRelevantChunks(query, {
+        db: options.db,
+        companyId: options.companyId,
+        documentType: 'contract',
         documentId: validated.documentId,
         limit: validated.limit,
         scoreThreshold: options.scoreThreshold,
@@ -179,6 +182,18 @@ async function extractContractClauses(documentId, options = {}) {
   } catch {
     throw new Error('Unable to retrieve contract context for clause extraction.');
   }
+
+  const policyChunks = [];
+  if (options.companyId) {
+    try {
+      for (const query of CLAUSE_RETRIEVAL_QUERIES) {
+        const results = await searchRelevantChunks(query, { db: options.db, companyId: options.companyId,
+          documentType: 'policy', limit: validated.limit, scoreThreshold: options.scoreThreshold });
+        policyChunks.push(...results);
+      }
+    } catch { throw new Error('Unable to retrieve policy context for clause extraction.'); }
+  }
+  const selectedPolicyChunks = selectContextChunks(policyChunks).slice(0, MAX_UNIQUE_CHUNKS);
 
   const chunks = selectContextChunks(retrieved);
   if (chunks.length === 0) {
@@ -213,6 +228,8 @@ async function extractContractClauses(documentId, options = {}) {
   return {
     documentId: validated.documentId,
     clauses: validateClauseOutput(parsed, chunks),
+    policyChunks: selectedPolicyChunks,
+    relevantPolicyIds: [...new Set(policyChunks.filter((item) => item.score >= (options.policyScoreThreshold ?? 0.2)).map((item) => item.documentId))],
   };
 }
 

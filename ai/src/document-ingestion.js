@@ -1,7 +1,6 @@
-const { createQdrantClient, ensureCollection } = require('./qdrant');
 const { extractPdfText } = require('./pdf-extractor');
 const { chunkText } = require('./chunker');
-const { indexDocumentChunks } = require('./embedding-indexer');
+const { replaceDocumentChunks } = require('./vector-store');
 
 async function ingestContractDocument(input, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -27,23 +26,14 @@ async function ingestContractDocument(input, options = {}) {
     throw new Error('The PDF contains no chunks to ingest.');
   }
 
-  const client = options.client || createQdrantClient();
-  try {
-    await ensureCollection(client);
-  } catch {
-    throw new Error('Unable to connect to the ContractAI Qdrant collection.');
-  }
-
-  let indexingResult;
-  try {
-    indexingResult = await indexDocumentChunks(client, documentId, chunkResult.chunks);
-  } catch {
-    throw new Error('Unable to index the PDF chunks in Qdrant.');
-  }
-
-  const pointIdsByChunkIndex = new Map(
-    indexingResult.embeddings.map(({ chunkIndex, pointId }) => [chunkIndex, pointId]),
-  );
+  if (!options.db || !options.companyId) throw new Error('Database and authenticated company context are required.');
+  await replaceDocumentChunks(options.db, {
+    documentId,
+    companyId: options.companyId,
+    documentType: options.documentType || 'contract',
+    chunks: chunkResult.chunks,
+    embedder: options.embedder,
+  });
 
   return {
     documentId,
@@ -54,7 +44,6 @@ async function ingestContractDocument(input, options = {}) {
       chunkIndex: chunk.index,
       content: chunk.text,
       characterCount: chunk.characterCount,
-      qdrantPointId: pointIdsByChunkIndex.get(chunk.index),
     })),
   };
 }

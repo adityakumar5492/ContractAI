@@ -167,16 +167,18 @@ ON contract_documents(contract_id);
 CREATE TABLE contract_chunks (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   contract_id UUID NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+  document_id UUID REFERENCES contract_documents(id) ON DELETE CASCADE,
   chunk_index INTEGER NOT NULL,
   content TEXT NOT NULL,
   page_number INTEGER,
   section VARCHAR(255),
-  qdrant_point_id VARCHAR(255),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX idx_contract_chunks_contract_id
 ON contract_chunks(contract_id);
+CREATE UNIQUE INDEX idx_contract_chunks_document_chunk_unique
+ON contract_chunks(document_id, chunk_index) WHERE document_id IS NOT NULL;
 
 CREATE TABLE policies (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -202,12 +204,13 @@ CREATE TABLE policy_chunks (
   content TEXT NOT NULL,
   page_number INTEGER,
   section VARCHAR(255),
-  qdrant_point_id VARCHAR(255),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX idx_policy_chunks_policy_id
 ON policy_chunks(policy_id);
+CREATE UNIQUE INDEX idx_policy_chunks_policy_chunk_unique
+ON policy_chunks(policy_id, chunk_index);
 
 CREATE TABLE reviews (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -271,7 +271,7 @@ export const uploadPolicy = async (req, res, next) => {
     try {
       ingestionResult = await aiIngestionService.ingestContractDocument(
         req.file.buffer,
-        { documentId: policy.id },
+        { documentId: policy.id, companyId: req.companyId, documentType: "policy", db: client },
       );
     } catch {
       const ingestionError = new Error("Policy PDF processing failed. Please try again later.");
@@ -288,9 +288,7 @@ export const uploadPolicy = async (req, res, next) => {
         Number.isInteger(chunk?.chunkIndex) &&
         chunk.chunkIndex >= 0 &&
         typeof chunk.content === "string" &&
-        chunk.content.trim().length > 0 &&
-        typeof chunk.qdrantPointId === "string" &&
-        chunk.qdrantPointId.trim().length > 0
+        chunk.content.trim().length > 0
       );
 
     if (!validChunks || ingestionResult.chunkCount !== chunks.length) {
@@ -302,15 +300,11 @@ export const uploadPolicy = async (req, res, next) => {
     for (const chunk of chunks) {
       await client.query(
         `
-          INSERT INTO policy_chunks (
-            policy_id,
-            chunk_index,
-            content,
-            qdrant_point_id
-          )
-          VALUES ($1, $2, $3, $4)
+          INSERT INTO policy_chunks (policy_id, chunk_index, content)
+          VALUES ($1, $2, $3)
+          ON CONFLICT (policy_id, chunk_index) DO UPDATE SET content = EXCLUDED.content
         `,
-        [policy.id, chunk.chunkIndex, chunk.content, chunk.qdrantPointId],
+        [policy.id, chunk.chunkIndex, chunk.content],
       );
     }
 

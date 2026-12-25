@@ -103,6 +103,8 @@ test("authorized risk analysis uses the database document ID and persists mapped
     finding.title,
     "[LIABILITY] Potentially significant exposure requires review.",
     finding.evidence,
+    null,
+    companyId,
   ]);
   assert.ok(calls.some(({ sql }) => sql === "BEGIN"));
   assert.ok(calls.some(({ sql }) => sql === "COMMIT"));

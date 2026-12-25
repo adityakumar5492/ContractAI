@@ -3,6 +3,7 @@ import test from "node:test";
 import fs from "node:fs/promises";
 
 import pool from "../src/config/db.js";
+import supabase from "../src/config/supabase.js";
 import aiIngestionService from "../src/services/aiIngestion.service.js";
 import { getContracts, uploadContract } from "../src/controllers/contracts.controller.js";
 import contractsRouter from "../src/routes/contracts.routes.js";
@@ -137,13 +138,16 @@ const makeUploadRequest = () => ({
 });
 
 const stubUploadStorage = (t) => {
-  t.mock.method(fs, "mkdir", async () => {});
-  t.mock.method(fs, "writeFile", async () => {});
-  return t.mock.method(fs, "unlink", async () => {});
+  const calls = [];
+  t.mock.method(supabase.storage, "from", () => ({
+    upload: async (path) => { calls.push({ action: "upload", path }); return { data: { path }, error: null }; },
+    remove: async ([path]) => { calls.push({ action: "remove", path }); return { data: {}, error: null }; },
+  }));
+  return calls;
 };
 
 test("authorized contract upload indexes the committed contract document ID", async (t) => {
-  const unlink = stubUploadStorage(t);
+  stubUploadStorage(t);
   const calls = [];
   const databaseClient = createUploadDbClient(calls);
   t.mock.method(pool, "connect", async () => databaseClient);
@@ -164,19 +168,20 @@ test("authorized contract upload indexes the committed contract document ID", as
   assert.equal(response.body.success, true);
   assert.equal(response.body.contract.status, "UPLOADED");
   assert.equal(ingestionCall.input, req.file.buffer);
-  assert.deepEqual(ingestionCall.options, { documentId: uploadDocumentRow.id });
+  assert.deepEqual(ingestionCall.options, { documentId: uploadDocumentRow.id, companyId: req.companyId, documentType: "contract" });
   const contractInsert = calls.find(({ sql }) => sql.startsWith("INSERT INTO contracts"));
   assert.equal(contractInsert.params[0], req.companyId);
   assert.equal(contractInsert.params[1], req.userId);
   assert.ok(calls.some(({ sql }) => sql === "COMMIT"));
 });
 
-test("AI ingestion failure returns a safe service error and preserves the committed upload", async (t) => {
-  const unlink = stubUploadStorage(t);
+test("AI ingestion failure returns a safe service error and cleans the new upload", async (t) => {
+  const storageCalls = stubUploadStorage(t);
   const calls = [];
   t.mock.method(pool, "connect", async () => createUploadDbClient(calls));
+  t.mock.method(pool, "query", async (sql, params) => { calls.push({ sql, params }); return { rows: [] }; });
   t.mock.method(aiIngestionService, "ingestContractDocument", async () => {
-    throw new Error("QDRANT_API_KEY=must-not-be-returned");
+    throw new Error("DATABASE_URL=must-not-be-returned");
   });
 
   const response = makeResponse();
@@ -186,10 +191,11 @@ test("AI ingestion failure returns a safe service error and preserves the commit
   assert.equal(nextError, undefined);
   assert.equal(response.statusCode, 503);
   assert.match(response.body.message, /uploaded, but document indexing failed/i);
-  assert.doesNotMatch(JSON.stringify(response.body), /QDRANT_API_KEY|must-not-be-returned/);
+  assert.doesNotMatch(JSON.stringify(response.body), /DATABASE_URL|must-not-be-returned/);
   assert.ok(calls.some(({ sql }) => sql === "COMMIT"));
   assert.ok(!calls.some(({ sql }) => sql === "ROLLBACK"));
-  assert.equal(unlink.mock.callCount(), 0);
+  assert.ok(calls.some(({ sql }) => sql.startsWith("DELETE FROM contracts")));
+  assert.ok(storageCalls.some(({ action }) => action === "remove"));
 });
 
 test("upload route requires authentication, company scope, and an allowed role before its controller", () => {

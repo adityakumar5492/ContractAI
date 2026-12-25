@@ -20,7 +20,8 @@ const isValidFinding = (finding) =>
   typeof finding.description === "string" && finding.description.trim().length > 0 &&
   typeof finding.evidence === "string" && finding.evidence.trim().length > 0 &&
   Array.isArray(finding.sourceChunks) && finding.sourceChunks.length > 0 &&
-  finding.sourceChunks.every((chunk) => Number.isInteger(chunk) && chunk >= 0);
+  finding.sourceChunks.every((chunk) => Number.isInteger(chunk) && chunk >= 0) &&
+  (finding.relatedPolicyId == null || UUID_PATTERN.test(finding.relatedPolicyId));
 
 const findCompanyContractDocument = async (queryable, { contractId, companyId, userId, userRole, lock = false }) => {
   const reviewerFilter = userRole === "REVIEWER" ? "AND c.assigned_reviewer_id = $3" : "";
@@ -78,7 +79,7 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
 
   let analysis;
   try {
-    analysis = await aiRiskAnalysisService.analyzeContractRisks(ownership.document_id);
+    analysis = await aiRiskAnalysisService.analyzeContractRisks(ownership.document_id, { companyId: req.companyId });
   } catch {
     return res.status(503).json({
       success: false,
@@ -126,9 +127,11 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
       const insertResult = await client.query(
         `
           INSERT INTO risk_findings (
-            contract_id, review_id, risk_level, title, reason, evidence, status
+            contract_id, review_id, risk_level, title, reason, evidence, related_policy_id, status
           )
-          SELECT $1, $2, $3::risk_level, $4, $5, $6, 'PENDING'::finding_status
+          SELECT $1, $2, $3::risk_level, $4, $5, $6, p.id, 'PENDING'::finding_status
+          FROM (SELECT 1) seed
+          LEFT JOIN policies p ON p.id = $7 AND p.company_id = $8
           WHERE NOT EXISTS (
             SELECT 1
             FROM risk_findings existing
@@ -148,6 +151,8 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
           finding.title.trim(),
           reason,
           finding.evidence.trim(),
+          finding.relatedPolicyId || null,
+          req.companyId,
         ],
       );
       if (insertResult.rows[0]) savedFindings.push(insertResult.rows[0]);

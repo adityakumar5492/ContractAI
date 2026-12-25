@@ -566,11 +566,22 @@ export const uploadContract = async (req, res, next) => {
     try {
       await aiIngestionService.ingestContractDocument(req.file.buffer, {
         documentId: document.id,
+        companyId: req.companyId,
+        documentType: "contract",
       });
     } catch {
-      // PostgreSQL and Qdrant cannot share a transaction. Keep the committed
-      // upload in UPLOADED state and report indexing failure without leaking
-      // provider details or deleting the source PDF/database records.
+      // The vector write is atomic, but the source records were committed before
+      // model work. Remove this newly created upload if indexing fails.
+      try {
+        await pool.query("DELETE FROM contracts WHERE id = $1 AND company_id = $2", [contract.id, req.companyId]);
+      } catch {
+        console.error("Failed contract database cleanup needs administrative review.");
+      }
+      try {
+        await deletePdf(storagePath);
+      } catch {
+        console.error("Failed contract file cleanup needs administrative review.");
+      }
       console.error("Contract document ingestion failed after upload.");
       return res.status(503).json({
         success: false,

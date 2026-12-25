@@ -77,7 +77,10 @@ async function generateRagAnswer(query, options = {}) {
   let retrieved;
   try {
     retrieved = await searchRelevantChunks(query, {
+      db: options.db,
+      companyId: options.companyId,
       documentId: options.documentId,
+      documentType: 'contract',
       limit: options.limit,
       scoreThreshold: options.scoreThreshold,
     });
