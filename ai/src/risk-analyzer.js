@@ -2,6 +2,7 @@ const { extractContractClauses } = require('./clause-extractor');
 const { createGroqClient } = require('./rag-generator');
 const { GROQ_MODEL } = require('./rag.config');
 const { pipelineError } = require('./pipeline-error');
+const { RISK_RESPONSE_SCHEMA, strictJsonResponseFormat } = require('./groq-response-schemas');
 const { MAX_CHUNKS_PER_QUERY } = require('./clause.config');
 const {
   RISK_CATEGORIES,
@@ -29,7 +30,7 @@ const SYSTEM_PROMPT = [
   'Describe potential exposure and recommend review; do not provide legal advice or declare a provision illegal, invalid, or unlawful.',
   'Choose severity only from HIGH, MEDIUM, or LOW. HIGH indicates potentially significant exposure; MEDIUM a meaningful concern for review; LOW a minor or limited concern.',
   'Consider financial, operational, liability, intellectual property, confidentiality, and data exposure in context. Unlimited liability or uncapped broad indemnity may be significant; a short termination period may merit review; minor administrative friction may be low severity.',
-  'Return structured JSON only in this shape: {"findings":[{"category":"...","severity":"...","title":"...","description":"...","evidence":"...","sourceChunks":[0],"relatedPolicyId":null}]}.',
+  'Return exactly one object with a findings array. Each finding must contain category, severity, title, description, evidence, sourceChunks, and relatedPolicyId. Use the supplied category and severity enums, integer source chunk indexes, and either an exact supplied policy ID or null. Return an empty findings array when no supported risks exist.',
   'Use only the supported risk categories supplied in the user message. Do not return markdown or extra keys.',
 ].join(' ');
 
@@ -287,7 +288,7 @@ async function analyzeContractRisks(documentId, options = {}) {
         { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: buildUserPrompt(normalizedDocumentId, clauses, extraction.policyChunks || []) },
       ],
-      response_format: { type: 'json_object' },
+      response_format: strictJsonResponseFormat('contract_risk_findings', RISK_RESPONSE_SCHEMA),
       temperature: 0,
       max_completion_tokens: MAX_COMPLETION_TOKENS,
     });
@@ -316,6 +317,7 @@ module.exports = {
   SYSTEM_PROMPT,
   buildUserPrompt,
   parseRiskJson,
+  RISK_RESPONSE_SCHEMA,
   validateInputClauses,
   validateRiskFindings,
   deduplicateFindings,

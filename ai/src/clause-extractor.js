@@ -1,5 +1,6 @@
 const { searchRelevantChunks } = require('./retriever');
 const { pipelineError } = require('./pipeline-error');
+const { CLAUSE_RESPONSE_SCHEMA, strictJsonResponseFormat } = require('./groq-response-schemas');
 const { createGroqClient } = require('./rag-generator');
 const { GROQ_MODEL } = require('./rag.config');
 const {
@@ -24,7 +25,7 @@ const SYSTEM_PROMPT = [
   'For each clause, set text to an exact verbatim excerpt copied from its cited chunk or chunks. Do not paraphrase the text field.',
   'Use only the allowed clause types provided in the request. Omit categories not present in the supplied excerpts; do not describe absent clauses.',
   'Do not assess risk, favorability, legal quality, or whether a clause is missing.',
-  'Return a JSON object only, with this shape: {"clauses":[{"type":"...","title":"...","summary":"...","text":"...","sourceChunks":[0]}]}.',
+  'Return exactly one object with a clauses array. Each clause must contain type, title, summary, text, and sourceChunks. Use an allowed clause type and integer indexes from supplied chunks. Return an empty clauses array when no supported clauses are present.',
   'Each sourceChunks entry must be a chunk index shown in the supplied excerpts. Do not include markdown or additional keys.',
 ].join(' ');
 
@@ -248,7 +249,7 @@ async function extractContractClauses(documentId, options = {}) {
         { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: buildUserPrompt(validated.documentId, chunks) },
       ],
-      response_format: { type: 'json_object' },
+      response_format: strictJsonResponseFormat('contract_clauses', CLAUSE_RESPONSE_SCHEMA),
       temperature: 0,
       max_completion_tokens: MAX_COMPLETION_TOKENS,
     });
@@ -282,5 +283,6 @@ module.exports = {
   selectContextChunks,
   ensureActivePoliciesIndexed,
   parseClauseJson,
+  CLAUSE_RESPONSE_SCHEMA,
   validateClauseOutput,
 };

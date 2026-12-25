@@ -34,3 +34,27 @@ test("known failure codes map to safe actionable HTTP responses", () => {
   });
   assert.match(redact("api_key=some-secret-value"), /api_key=\[REDACTED\]/);
 });
+
+test("Groq JSON validation logs metadata without failed_generation content", (t) => {
+  let record;
+  t.mock.method(console, "error", (message) => { record = JSON.parse(message); });
+  const cause = Object.assign(new Error("400 Failed to validate JSON; failed_generation: confidential clause"), {
+    status: 400,
+    error: {
+      code: "json_validate_failed",
+      message: "Failed to validate JSON. Please adjust your prompt.",
+      failed_generation: "confidential clause evidence and output",
+    },
+  });
+  const error = Object.assign(new Error("Groq request failed", { cause }), {
+    code: "RISK_ANALYSIS_FAILED",
+    stagePath: ["risk_analysis_pipeline", "groq_api"],
+  });
+
+  logRiskAnalysisFailure({ error, stage: "ai_analysis", contractId: "contract-2" });
+
+  assert.equal(record.providerCode, "json_validate_failed");
+  assert.equal(record.failedGenerationPresent, true);
+  assert.doesNotMatch(JSON.stringify(record), /confidential clause|evidence and output/);
+  assert.match(record.message, /Groq rejected generated JSON/);
+});

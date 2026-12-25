@@ -28,6 +28,12 @@ const getCauseChain = (error) => {
 export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
   const chain = getCauseChain(error);
   const root = chain.at(-1) || error;
+  const providerError = root?.error && typeof root.error === "object" ? root.error : root;
+  const providerCode = providerError?.code || root?.code || null;
+  const hasFailedGeneration = Boolean(
+    providerError && Object.prototype.hasOwnProperty.call(providerError, "failed_generation"),
+  );
+  const isGroqJsonValidationFailure = providerCode === "json_validate_failed";
   const stagePath = [...new Set([
     ...(Array.isArray(error?.stagePath) ? error.stagePath : []),
     ...chain.map((item) => item?.stage).filter(Boolean),
@@ -39,9 +45,14 @@ export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
     stage: stagePath[0] || "risk_analysis",
     stagePath,
     code: error?.code || root?.code || "UNCLASSIFIED_FAILURE",
+    providerCode,
+    failedGenerationPresent: hasFailedGeneration,
     errorName: root?.name || "Error",
-    message: redact(root?.message || error?.message || "Unknown error"),
-    stack: redact(root?.stack || error?.stack || "").split("\n").slice(0, 12).join("\n"),
+    message: isGroqJsonValidationFailure
+      ? "Groq rejected generated JSON (json_validate_failed)."
+      : redact(root?.message || error?.message || "Unknown error"),
+    // A provider stack's first line can repeat failed_generation. Keep frames only.
+    stack: redact(root?.stack || error?.stack || "").split("\n").slice(isGroqJsonValidationFailure ? 1 : 0, 12).join("\n"),
   };
   console.error(JSON.stringify(record));
 };
