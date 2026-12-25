@@ -122,6 +122,34 @@ function buildUserPrompt(documentId, clauses, policyChunks = []) {
   ].join('\n\n');
 }
 
+function getRiskRequestDiagnostics({ model, responseFormat, messages, clauses, policyChunks, maxCompletionTokens }) {
+  const systemMessageCharacters = messages.filter((message) => message.role === 'system')
+    .reduce((total, message) => total + message.content.length, 0);
+  const userMessageCharacters = messages.filter((message) => message.role === 'user')
+    .reduce((total, message) => total + message.content.length, 0);
+  const inputCharacters = systemMessageCharacters + userMessageCharacters;
+  return {
+    ...getSchemaRequestDiagnostics(model, responseFormat),
+    settings: {
+      maxCompletionTokens,
+      temperature: 0,
+      reasoningEffort: 'not sent (model default)',
+    },
+    input: {
+      messageCount: messages.length,
+      systemMessageCharacters,
+      userMessageCharacters,
+      inputCharacters,
+      estimatedInputTokens: Math.ceil(inputCharacters / 4),
+      tokenEstimate: 'ceil(input characters / 4); approximate, not model-tokenizer output',
+      clauseCount: clauses.length,
+      clauseQuoteCharacters: clauses.reduce((total, clause) => total + clause.quotedText.length, 0),
+      policyChunkCount: policyChunks.length,
+      policyTextCharacters: policyChunks.reduce((total, chunk) => total + (typeof chunk.text === 'string' ? chunk.text.length : 0), 0),
+    },
+  };
+}
+
 function parseRiskJson(content) {
   if (typeof content !== 'string' || !content.trim()) {
     throw new Error('Groq returned an empty risk analysis response.');
@@ -282,13 +310,15 @@ async function analyzeContractRisks(documentId, options = {}) {
 
   let completion;
   const responseFormat = strictJsonResponseFormat('contract_risk_findings', RISK_RESPONSE_SCHEMA);
+  const policyChunks = extraction.policyChunks || [];
+  const messages = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'user', content: buildUserPrompt(normalizedDocumentId, clauses, policyChunks) },
+  ];
   try {
     completion = await groq.chat.completions.create({
       model: GROQ_MODEL,
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: buildUserPrompt(normalizedDocumentId, clauses, extraction.policyChunks || []) },
-      ],
+      messages,
       response_format: responseFormat,
       temperature: 0,
       max_completion_tokens: MAX_COMPLETION_TOKENS,
@@ -296,7 +326,10 @@ async function analyzeContractRisks(documentId, options = {}) {
   } catch (error) {
     const failure = pipelineError('groq_api', 'GROQ_API_FAILED',
       'Groq risk analysis request failed.', error);
-    failure.requestDiagnostics = getSchemaRequestDiagnostics(GROQ_MODEL, responseFormat);
+    failure.requestDiagnostics = getRiskRequestDiagnostics({
+      model: GROQ_MODEL, responseFormat, messages, clauses, policyChunks,
+      maxCompletionTokens: MAX_COMPLETION_TOKENS,
+    });
     throw failure;
   }
 
@@ -323,6 +356,7 @@ module.exports = {
   RISK_RESPONSE_SCHEMA,
   validateInputClauses,
   validateRiskFindings,
+  getRiskRequestDiagnostics,
   deduplicateFindings,
   isDuplicateFinding,
 };

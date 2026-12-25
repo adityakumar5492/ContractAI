@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { getCompletionRequestDiagnostics } = require('../src/request-diagnostics');
 const { CLAUSE_REASONING_EFFORT } = require('../src/clause.config');
+const { getRiskRequestDiagnostics } = require('../src/risk-analyzer');
+const { RISK_RESPONSE_SCHEMA, strictJsonResponseFormat } = require('../src/groq-response-schemas');
 
 test('completion diagnostics record prompt sizes and settings without prompt contents', () => {
   const messages = [
@@ -47,4 +49,26 @@ test('clause extraction explicitly uses the validated GPT-OSS reasoning effort',
   });
   assert.equal(result.settings.reasoningEffort, 'low');
   assert.equal(result.settings.reasoningEffortSent, true);
+});
+
+test('risk request diagnostics capture safe counts and the actual default reasoning budget', () => {
+  const messages = [
+    { role: 'system', content: 'risk system prompt' },
+    { role: 'user', content: 'synthetic policy and clause context' },
+  ];
+  const diagnostics = getRiskRequestDiagnostics({
+    model: 'openai/gpt-oss-20b',
+    responseFormat: strictJsonResponseFormat('contract_risk_findings', RISK_RESPONSE_SCHEMA),
+    messages,
+    clauses: [{ quotedText: 'synthetic quoted clause' }],
+    policyChunks: [{ text: 'synthetic policy text' }],
+    maxCompletionTokens: 3_000,
+  });
+  assert.equal(diagnostics.settings.maxCompletionTokens, 3_000);
+  assert.equal(diagnostics.settings.reasoningEffort, 'not sent (model default)');
+  assert.equal(diagnostics.input.clauseCount, 1);
+  assert.equal(diagnostics.input.clauseQuoteCharacters, 23);
+  assert.equal(diagnostics.input.policyChunkCount, 1);
+  assert.equal(diagnostics.input.policyTextCharacters, 21);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /synthetic quoted clause|synthetic policy text|synthetic policy and clause context/);
 });

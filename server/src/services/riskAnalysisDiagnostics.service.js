@@ -25,6 +25,19 @@ const getCauseChain = (error) => {
   return chain;
 };
 
+const getProviderError = (error) => {
+  if (error?.error && typeof error.error === "object") return error.error;
+  if (typeof error?.message !== "string") return error;
+  const jsonStart = error.message.indexOf("{");
+  if (jsonStart < 0) return error;
+  try {
+    const parsed = JSON.parse(error.message.slice(jsonStart));
+    return parsed?.error && typeof parsed.error === "object" ? parsed.error : error;
+  } catch {
+    return error;
+  }
+};
+
 const sanitizeReferenceDiagnostics = (diagnostics) => {
   if (!diagnostics || typeof diagnostics !== "object") return null;
   const safeId = (value) => typeof value === "string" && /^CHUNK_[A-Z]+\d{1,3}$/.test(value)
@@ -67,7 +80,7 @@ const sanitizeEvidenceDiagnostics = (diagnostics) => {
 export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
   const chain = getCauseChain(error);
   const root = chain.at(-1) || error;
-  const providerError = root?.error && typeof root.error === "object" ? root.error : root;
+  const providerError = getProviderError(root);
   const providerCode = providerError?.code || root?.code || null;
   const requestDiagnostics = chain.map((item) => item?.requestDiagnostics).find(Boolean) || null;
   const referenceDiagnostics = chain.map((item) => item?.referenceDiagnostics).find(Boolean) || null;

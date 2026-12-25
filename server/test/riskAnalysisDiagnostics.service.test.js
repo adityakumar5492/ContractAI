@@ -59,6 +59,33 @@ test("Groq JSON validation logs metadata without failed_generation content", (t)
   assert.match(record.message, /Groq rejected generated JSON/);
 });
 
+test("Groq SDK JSON error embedded in message is safely decoded for diagnostics", (t) => {
+  let record;
+  t.mock.method(console, "error", (message) => { record = JSON.parse(message); });
+  const groqError = Object.assign(new Error('400 {"error":{"message":"Failed to validate JSON. Please adjust your prompt.","type":"invalid_request_error","code":"json_validate_failed","failed_generation":""}}'), {
+    status: 400,
+  });
+  const failure = Object.assign(new Error("Groq risk request failed", { cause: groqError }), {
+    code: "GROQ_API_FAILED",
+    requestDiagnostics: {
+      model: "openai/gpt-oss-20b",
+      schemaName: "contract_risk_findings",
+      settings: { maxCompletionTokens: 3000, reasoningEffort: "not sent (model default)" },
+    },
+  });
+
+  logRiskAnalysisFailure({ error: failure, stage: "groq_api", contractId: "contract-json-error" });
+
+  assert.equal(record.providerCode, "json_validate_failed");
+  assert.equal(record.failedGenerationFieldPresent, true);
+  assert.equal(record.failedGenerationPresent, false);
+  assert.equal(record.failedGenerationCharacters, 0);
+  assert.equal(record.responseMetadata.status, 400);
+  assert.equal(record.responseMetadata.type, "invalid_request_error");
+  assert.match(record.message, /Groq rejected generated JSON/);
+  assert.doesNotMatch(JSON.stringify(record), /failed_generation/);
+});
+
 test("Groq failure logs safe outgoing schema and response diagnostics", (t) => {
   let record;
   t.mock.method(console, "error", (message) => { record = JSON.parse(message); });
