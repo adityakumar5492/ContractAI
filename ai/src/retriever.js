@@ -1,5 +1,6 @@
 const { VECTOR_SIZE } = require('./embedding-service');
 const { searchChunks } = require('./vector-store');
+const { pipelineError } = require('./pipeline-error');
 const { DEFAULT_RESULT_LIMIT, MAX_RESULT_LIMIT } = require('./retrieval.config');
 
 function validateSearchOptions(query, options) {
@@ -30,8 +31,15 @@ function validateSearchOptions(query, options) {
 }
 
 async function searchRelevantChunks(query, options = {}) {
-  const { limit, scoreThreshold } = validateSearchOptions(query, options);
-  if (!options.db) throw new Error('Database connection is required for semantic search.');
+  let limit;
+  let scoreThreshold;
+  try {
+    ({ limit, scoreThreshold } = validateSearchOptions(query, options));
+    if (!options.db) throw new Error('Database connection is required for semantic search.');
+  } catch (error) {
+    throw pipelineError('company_scoped_retrieval', 'COMPANY_SCOPE_RETRIEVAL_FAILED',
+      'Company-scoped retrieval could not be initialized.', error);
+  }
   return searchChunks(options.db, { query, companyId: options.companyId, documentId: options.documentId,
     documentType: options.documentType, limit, scoreThreshold, embedder: options.embedder });
 }

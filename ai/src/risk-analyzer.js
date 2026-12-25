@@ -1,6 +1,7 @@
 const { extractContractClauses } = require('./clause-extractor');
 const { createGroqClient } = require('./rag-generator');
 const { GROQ_MODEL } = require('./rag.config');
+const { pipelineError } = require('./pipeline-error');
 const { MAX_CHUNKS_PER_QUERY } = require('./clause.config');
 const {
   RISK_CATEGORIES,
@@ -127,7 +128,8 @@ function parseRiskJson(content) {
   try {
     return JSON.parse(content);
   } catch {
-    throw new Error('Groq returned malformed JSON for risk analysis.');
+    throw pipelineError('groq_response_validation', 'GROQ_RESPONSE_INVALID',
+      'Groq returned malformed risk JSON.');
   }
 }
 
@@ -256,8 +258,9 @@ async function analyzeContractRisks(documentId, options = {}) {
   let extraction;
   try {
     extraction = await extractContractClauses(normalizedDocumentId, options);
-  } catch {
-    throw new Error('Unable to extract clauses for risk analysis.');
+  } catch (error) {
+    throw pipelineError('risk_analysis_pipeline', 'RISK_ANALYSIS_FAILED',
+      'Contract and policy context preparation failed.', error);
   }
 
   if (!extraction || extraction.documentId !== normalizedDocumentId || !Array.isArray(extraction.clauses)) {
@@ -271,8 +274,9 @@ async function analyzeContractRisks(documentId, options = {}) {
   let groq;
   try {
     groq = createGroqClient();
-  } catch {
-    throw new Error('Unable to initialize Groq for risk analysis.');
+  } catch (error) {
+    throw pipelineError('groq_api', 'GROQ_CONFIGURATION_FAILED',
+      'Groq could not be initialized for risk analysis.', error);
   }
 
   let completion;
@@ -287,14 +291,23 @@ async function analyzeContractRisks(documentId, options = {}) {
       temperature: 0,
       max_completion_tokens: MAX_COMPLETION_TOKENS,
     });
-  } catch {
-    throw new Error('Unable to analyze risks in the extracted contract clauses.');
+  } catch (error) {
+    throw pipelineError('groq_api', 'GROQ_API_FAILED',
+      'Groq risk analysis request failed.', error);
   }
 
   const parsed = parseRiskJson(completion.choices?.[0]?.message?.content);
+  let findings;
+  try {
+    findings = validateRiskFindings(parsed, clauses,
+      [...new Set((extraction.policyChunks || []).map((item) => item.documentId))]);
+  } catch (error) {
+    throw pipelineError('groq_response_validation', 'GROQ_RESPONSE_INVALID',
+      'Groq returned invalid risk findings.', error);
+  }
   return {
     documentId: normalizedDocumentId,
-    findings: validateRiskFindings(parsed, clauses, [...new Set((extraction.policyChunks || []).map((item) => item.documentId))]),
+    findings,
   };
 }
 

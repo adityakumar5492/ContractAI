@@ -1,4 +1,5 @@
 const { searchRelevantChunks } = require('./retriever');
+const { pipelineError } = require('./pipeline-error');
 const { createGroqClient } = require('./rag-generator');
 const { GROQ_MODEL } = require('./rag.config');
 const {
@@ -112,7 +113,8 @@ function parseClauseJson(content) {
   try {
     return JSON.parse(content);
   } catch {
-    throw new Error('Groq returned malformed JSON for clause extraction.');
+    throw pipelineError('groq_response_validation', 'GROQ_RESPONSE_INVALID',
+      'Groq returned malformed clause JSON.');
   }
 }
 
@@ -163,20 +165,27 @@ function validateClauseOutput(parsed, chunks) {
 }
 
 async function ensureActivePoliciesIndexed(db, companyId) {
-  const result = await db.query(
-    `SELECT COUNT(DISTINCT p.id)::INTEGER AS active_count,
-            COUNT(DISTINCT dc.document_id)::INTEGER AS indexed_count
-     FROM policies p
-     LEFT JOIN document_chunks dc
-       ON dc.document_id = p.id
-      AND dc.company_id = p.company_id
-      AND dc.document_type = 'policy'
-     WHERE p.company_id = $1 AND p.is_active = TRUE`,
-    [companyId],
-  );
+  let result;
+  try {
+    result = await db.query(
+      `SELECT COUNT(DISTINCT p.id)::INTEGER AS active_count,
+              COUNT(DISTINCT dc.document_id)::INTEGER AS indexed_count
+       FROM policies p
+       LEFT JOIN document_chunks dc
+         ON dc.document_id = p.id
+        AND dc.company_id = p.company_id
+        AND dc.document_type = 'policy'
+       WHERE p.company_id = $1 AND p.is_active = TRUE`,
+      [companyId],
+    );
+  } catch (error) {
+    throw pipelineError('postgres_pgvector_query', 'PGVECTOR_QUERY_FAILED',
+      'Active policy index coverage query failed.', error);
+  }
   const { active_count: activeCount = 0, indexed_count: indexedCount = 0 } = result.rows[0] || {};
   if (activeCount !== indexedCount) {
-    throw new Error('One or more active company policies are not indexed.');
+    throw pipelineError('policy_vector_lookup', 'POLICY_INDEX_INCOMPLETE',
+      'One or more active company policies are not indexed.');
   }
 }
 
@@ -197,8 +206,9 @@ async function extractContractClauses(documentId, options = {}) {
       // Enforce document isolation even if a retrieval adapter misbehaves.
       retrieved.push(...results.filter((result) => result.documentId === validated.documentId));
     }
-  } catch {
-    throw new Error('Unable to retrieve contract context for clause extraction.');
+  } catch (error) {
+    throw pipelineError('contract_vector_lookup', 'CONTRACT_VECTOR_LOOKUP_FAILED',
+      'Contract vector lookup failed.', error);
   }
 
   const policyChunks = [];
@@ -210,20 +220,25 @@ async function extractContractClauses(documentId, options = {}) {
           documentType: 'policy', limit: validated.limit, scoreThreshold: options.scoreThreshold });
         policyChunks.push(...results);
       }
-    } catch { throw new Error('Unable to retrieve policy context for clause extraction.'); }
+    } catch (error) {
+      throw pipelineError('policy_vector_lookup', 'POLICY_VECTOR_LOOKUP_FAILED',
+        'Company policy vector lookup failed.', error);
+    }
   }
   const selectedPolicyChunks = selectContextChunks(policyChunks).slice(0, MAX_UNIQUE_CHUNKS);
 
   const chunks = selectContextChunks(retrieved);
   if (chunks.length === 0) {
-    throw new Error('No indexed contract chunks were found for this document.');
+    throw pipelineError('contract_vector_lookup', 'CONTRACT_VECTORS_MISSING',
+      'No indexed contract chunks were found for this document.');
   }
 
   let groq;
   try {
     groq = createGroqClient();
-  } catch {
-    throw new Error('Unable to initialize Groq for clause extraction.');
+  } catch (error) {
+    throw pipelineError('groq_api', 'GROQ_CONFIGURATION_FAILED',
+      'Groq could not be initialized for clause extraction.', error);
   }
   let completion;
   try {
@@ -237,16 +252,24 @@ async function extractContractClauses(documentId, options = {}) {
       temperature: 0,
       max_completion_tokens: MAX_COMPLETION_TOKENS,
     });
-  } catch {
-    throw new Error('Unable to extract clauses from the retrieved contract context.');
+  } catch (error) {
+    throw pipelineError('groq_api', 'GROQ_API_FAILED',
+      'Groq clause extraction request failed.', error);
   }
 
   const content = completion.choices?.[0]?.message?.content;
   const parsed = parseClauseJson(content);
+  let clauses;
+  try {
+    clauses = validateClauseOutput(parsed, chunks);
+  } catch (error) {
+    throw pipelineError('groq_response_validation', 'GROQ_RESPONSE_INVALID',
+      'Groq returned invalid clause data.', error);
+  }
 
   return {
     documentId: validated.documentId,
-    clauses: validateClauseOutput(parsed, chunks),
+    clauses,
     policyChunks: selectedPolicyChunks,
     relevantPolicyIds: [...new Set(policyChunks.filter((item) => item.score >= (options.policyScoreThreshold ?? 0.2)).map((item) => item.documentId))],
   };

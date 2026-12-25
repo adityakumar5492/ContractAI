@@ -1,5 +1,6 @@
 import pool from "../config/db.js";
 import aiRiskAnalysisService from "../services/aiRiskAnalysis.service.js";
+import { getRiskAnalysisHttpError, logRiskAnalysisFailure } from "../services/riskAnalysisDiagnostics.service.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -82,7 +83,14 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
       userRole: req.userRole,
     });
   } catch (error) {
-    return next(error);
+    const failure = Object.assign(new Error("Company-scoped contract lookup failed.", { cause: error }), {
+      stage: "company_scoped_retrieval",
+      stagePath: ["company_scoped_retrieval"],
+      code: "DATABASE_QUERY_FAILED",
+    });
+    logRiskAnalysisFailure({ error: failure, stage: "company_scoped_retrieval", contractId });
+    const result = getRiskAnalysisHttpError(failure);
+    return res.status(result.status).json({ success: false, message: result.message });
   }
 
   if (!ownership) {
@@ -92,6 +100,7 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
   let client;
   let transactionStarted = false;
   let advisoryLockAcquired = false;
+  let stage = "analysis_lock";
   try {
     client = await pool.connect();
     const lockResult = await client.query(
@@ -103,25 +112,25 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
     }
     advisoryLockAcquired = true;
 
-    let analysis;
-    try {
-      analysis = await aiRiskAnalysisService.analyzeContractRisks(ownership.document_id, { companyId: req.companyId });
-    } catch {
-      return res.status(503).json({
-        success: false,
-        message: "Risk analysis is temporarily unavailable. Please try again later.",
-      });
-    }
+    stage = "ai_analysis";
+    const analysis = await aiRiskAnalysisService.analyzeContractRisks(ownership.document_id, { companyId: req.companyId });
 
     if (!analysis || analysis.documentId !== ownership.document_id || !Array.isArray(analysis.findings) ||
         analysis.findings.length > 40 ||
         analysis.findings.some((finding) => !isValidFinding(finding))) {
+      const failure = Object.assign(new Error("AI analysis returned invalid finding data."), {
+        stage: "groq_response_validation",
+        stagePath: ["groq_response_validation"],
+        code: "GROQ_RESPONSE_INVALID",
+      });
+      logRiskAnalysisFailure({ error: failure, stage: "groq_response_validation", contractId });
       return res.status(502).json({
         success: false,
         message: "Risk analysis returned invalid findings. No findings were saved.",
       });
     }
 
+    stage = "database_persistence";
     await client.query("BEGIN");
     transactionStarted = true;
 
@@ -239,10 +248,22 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
       try {
         await client.query("ROLLBACK");
       } catch (rollbackError) {
-        return next(rollbackError);
+        logRiskAnalysisFailure({ error: rollbackError, stage: "database_rollback", contractId });
       }
     }
-    return next(error);
+    const failure = error?.stage ? error : Object.assign(
+      new Error(`Risk analysis failed during ${stage}.`, { cause: error }),
+      {
+        stage,
+        stagePath: [stage],
+        code: stage === "database_persistence"
+          ? "DATABASE_PERSISTENCE_FAILED"
+          : stage === "ai_analysis" ? "RISK_ANALYSIS_FAILED" : "DATABASE_QUERY_FAILED",
+      },
+    );
+    logRiskAnalysisFailure({ error: failure, stage, contractId });
+    const result = getRiskAnalysisHttpError(failure);
+    return res.status(result.status).json({ success: false, message: result.message });
   } finally {
     if (client) {
       let destroyClient = false;

@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { embedText, validateEmbedding } = require('../src/embedding-service');
 const { replaceDocumentChunks, searchChunks } = require('../src/vector-store');
+const { searchRelevantChunks } = require('../src/retriever');
 
 const vector = Array(384).fill(0.01);
 const embedder = async () => ({ data: Float32Array.from(vector) });
@@ -30,7 +31,10 @@ test('embedding generation trims input and validates the model output dimension'
   assert.equal(received.input, 'contract clause');
   assert.deepEqual(received.options, { pooling: 'mean', normalize: true });
   assert.equal(generated.length, 384);
-  await assert.rejects(embedText('bad output', async () => ({ data: Float32Array.from([1, 2]) })), /384/);
+  await assert.rejects(
+    embedText('bad output', async () => ({ data: Float32Array.from([1, 2]) })),
+    (error) => error.code === 'EMBEDDING_FAILED' && /384/.test(error.cause.message),
+  );
 });
 
 test('contract and policy chunks insert idempotently with tenant and stable chunk keys', async () => {
@@ -67,4 +71,27 @@ test('database failures surface without being hidden', async () => {
   };
   await assert.rejects(replaceDocumentChunks(db, { documentId: 'doc-1', companyId: 'company-a', documentType: 'policy',
     chunks: [{ index: 0, text: 'chunk text' }], embedder }), /database unavailable/);
+});
+
+test('company scope configuration failures carry a retrieval stage and safe code', async () => {
+  await assert.rejects(searchRelevantChunks('query text', { db: fakeDb() }),
+    (error) => error.stage === 'company_scoped_retrieval' && error.code === 'COMPANY_SCOPE_RETRIEVAL_FAILED');
+});
+
+test('PostgreSQL pgvector query failures preserve the original cause and stage', async () => {
+  const db = fakeDb();
+  db.query = async (sql) => {
+    if (/search_document_chunks/.test(sql)) throw new Error('synthetic pgvector operator failure');
+    return { rows: [{ id: 'doc-1' }] };
+  };
+  await assert.rejects(searchChunks(db, {
+    query: 'query text', companyId: 'company-a', documentType: 'contract', embedder,
+  }), (error) => error.code === 'PGVECTOR_QUERY_FAILED' &&
+    error.stage === 'postgres_pgvector_query' && error.cause.message === 'synthetic pgvector operator failure');
+});
+
+test('active policy coverage query failures are reported as PostgreSQL failures', async () => {
+  const { ensureActivePoliciesIndexed } = require('../src/clause-extractor');
+  await assert.rejects(ensureActivePoliciesIndexed({ query: async () => { throw new Error('database unavailable'); } }, 'company-a'),
+    (error) => error.code === 'PGVECTOR_QUERY_FAILED' && error.stage === 'postgres_pgvector_query');
 });

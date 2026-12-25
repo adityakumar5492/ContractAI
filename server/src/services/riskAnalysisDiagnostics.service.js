@@ -1,0 +1,71 @@
+const redact = (value) => {
+  let safe = String(value ?? "");
+  const secretValues = [
+    process.env.GROQ_API_KEY,
+    process.env.DATABASE_URL,
+    process.env.SUPABASE_SECRET_KEY,
+    process.env.CLERK_SECRET_KEY,
+  ].filter((secret) => typeof secret === "string" && secret.length > 0);
+  for (const secret of secretValues) safe = safe.split(secret).join("[REDACTED]");
+  return safe
+    .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:gsk|sk)[-_][A-Za-z0-9_-]{12,}\b/gi, "[REDACTED_KEY]")
+    .replace(/((?:api[_-]?key|secret|token|password)\s*[:=]\s*["']?)[^\s,;"']+/gi, "$1[REDACTED]")
+    .replace(/(postgres(?:ql)?:\/\/)[^:/\s]+:[^@\s]+@/gi, "$1[REDACTED]@")
+    .slice(0, 1200);
+};
+
+const getCauseChain = (error) => {
+  const chain = [];
+  let current = error;
+  while (current && chain.length < 6) {
+    chain.push(current);
+    current = current.cause;
+  }
+  return chain;
+};
+
+export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
+  const chain = getCauseChain(error);
+  const root = chain.at(-1) || error;
+  const stagePath = [...new Set([
+    ...(Array.isArray(error?.stagePath) ? error.stagePath : []),
+    ...chain.map((item) => item?.stage).filter(Boolean),
+    stage,
+  ].filter(Boolean))];
+  const record = {
+    event: "risk_analysis_failed",
+    contractId,
+    stage: stagePath[0] || "risk_analysis",
+    stagePath,
+    code: error?.code || root?.code || "UNCLASSIFIED_FAILURE",
+    errorName: root?.name || "Error",
+    message: redact(root?.message || error?.message || "Unknown error"),
+    stack: redact(root?.stack || error?.stack || "").split("\n").slice(0, 12).join("\n"),
+  };
+  console.error(JSON.stringify(record));
+};
+
+const STATUS_BY_CODE = {
+  CONTRACT_VECTOR_LOOKUP_FAILED: [503, "Contract vector search is temporarily unavailable."],
+  CONTRACT_VECTORS_MISSING: [503, "Contract indexing is incomplete. Re-index the contract and try again."],
+  POLICY_VECTOR_LOOKUP_FAILED: [503, "Company policy context is temporarily unavailable."],
+  POLICY_INDEX_INCOMPLETE: [503, "One or more active company policies need re-indexing before analysis."],
+  COMPANY_SCOPE_RETRIEVAL_FAILED: [503, "Company-scoped retrieval is temporarily unavailable."],
+  PGVECTOR_QUERY_FAILED: [503, "PostgreSQL vector search is temporarily unavailable."],
+  EMBEDDING_FAILED: [503, "The embedding service is temporarily unavailable."],
+  GROQ_API_FAILED: [502, "The AI analysis provider is temporarily unavailable."],
+  GROQ_CONFIGURATION_FAILED: [503, "AI analysis is not configured on the server."],
+  GROQ_RESPONSE_INVALID: [502, "The AI provider returned an invalid analysis response."],
+  DATABASE_QUERY_FAILED: [503, "The database is temporarily unavailable."],
+  DATABASE_PERSISTENCE_FAILED: [503, "Risk analysis could not be saved. Please try again."],
+};
+
+export const getRiskAnalysisHttpError = (error, fallback = "Risk analysis is temporarily unavailable. Please try again later.") => {
+  const chain = getCauseChain(error);
+  const knownCode = chain.map((item) => item?.code).find((code) => STATUS_BY_CODE[code]);
+  const [status, message] = STATUS_BY_CODE[knownCode] || [503, fallback];
+  return { status, message };
+};
+
+export { redact };

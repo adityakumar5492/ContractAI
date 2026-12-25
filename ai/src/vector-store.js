@@ -1,4 +1,5 @@
 const { embedText, validateEmbedding } = require('./embedding-service');
+const { pipelineError } = require('./pipeline-error');
 
 function vectorLiteral(vector) { return `[${validateEmbedding(vector).join(',')}]`; }
 
@@ -48,8 +49,13 @@ async function replaceDocumentChunks(db, { documentId, companyId, documentType, 
 
 async function searchChunks(db, { query, companyId, documentId, documentType, limit = 8, scoreThreshold = -1, embedder }) {
   const embedding = await embedText(query, embedder);
-  const result = await db.query('SELECT * FROM search_document_chunks($1::extensions.vector(384),$2,$3,$4,$5,$6)',
-    [vectorLiteral(embedding), companyId, documentId || null, documentType || null, limit, scoreThreshold]);
+  let result;
+  try {
+    result = await db.query('SELECT * FROM search_document_chunks($1::extensions.vector(384),$2,$3,$4,$5,$6)',
+      [vectorLiteral(embedding), companyId, documentId || null, documentType || null, limit, scoreThreshold]);
+  } catch (error) {
+    throw pipelineError('postgres_pgvector_query', 'PGVECTOR_QUERY_FAILED', 'PostgreSQL pgvector search failed.', error);
+  }
   return result.rows.map((row) => ({ documentId: row.document_id, documentType: row.document_type,
     chunkIndex: row.chunk_index, text: row.content, score: Number(row.similarity), metadata: row.metadata }));
 }

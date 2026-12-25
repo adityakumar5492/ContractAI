@@ -232,10 +232,10 @@ test("database persistence failure rolls back transaction", async (t) => {
   t.mock.method(pool, "connect", async () => makeClient(calls, { failInsert: true }));
   t.mock.method(aiRiskAnalysisService, "analyzeContractRisks", async (id) => ({ documentId: id, findings: [finding] }));
   const response = makeResponse();
-  let nextError;
-  await analyzeAndPersistContractRisks(makeRequest(), response, (error) => { nextError = error; });
+  await analyzeAndPersistContractRisks(makeRequest(), response, (error) => { throw error; });
 
-  assert.ok(nextError);
+  assert.equal(response.statusCode, 503);
+  assert.match(response.body.message, /could not be saved/);
   assert.ok(calls.some(({ sql }) => sql === "BEGIN"));
   assert.ok(calls.some(({ sql }) => sql === "ROLLBACK"));
   assert.ok(!calls.some(({ sql }) => sql === "COMMIT"));
