@@ -119,11 +119,11 @@ export const analyzeAndPersistContractRisks = async (req, res, next) => {
         analysis.findings.length > 40 ||
         analysis.findings.some((finding) => !isValidFinding(finding))) {
       const failure = Object.assign(new Error("AI analysis returned invalid finding data."), {
-        stage: "groq_response_validation",
-        stagePath: ["groq_response_validation"],
-        code: "GROQ_RESPONSE_INVALID",
+        stage: "risk_response_validation",
+        stagePath: ["risk_response_validation"],
+        code: "RISK_RESPONSE_INVALID",
       });
-      logRiskAnalysisFailure({ error: failure, stage: "groq_response_validation", contractId });
+      logRiskAnalysisFailure({ error: failure, stage: "risk_response_validation", contractId });
       return res.status(502).json({
         success: false,
         message: "Risk analysis returned invalid findings. No findings were saved.",

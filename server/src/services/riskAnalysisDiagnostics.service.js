@@ -141,6 +141,9 @@ const STATUS_BY_CODE = {
   GROQ_API_FAILED: [502, "The AI analysis provider is temporarily unavailable."],
   GROQ_CONFIGURATION_FAILED: [503, "AI analysis is not configured on the server."],
   GROQ_RESPONSE_INVALID: [502, "The AI provider returned an invalid analysis response."],
+  GEMINI_API_FAILED: [502, "The AI analysis provider is temporarily unavailable."],
+  RISK_PROVIDER_CONFIGURATION_FAILED: [503, "AI analysis is not configured on the server."],
+  RISK_RESPONSE_INVALID: [502, "The AI provider returned an invalid analysis response."],
   DATABASE_QUERY_FAILED: [503, "The database is temporarily unavailable."],
   DATABASE_PERSISTENCE_FAILED: [503, "Risk analysis could not be saved. Please try again."],
 };

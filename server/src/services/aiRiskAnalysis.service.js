@@ -6,16 +6,18 @@ import pool from "../config/db.js";
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
 const aiDirectory = path.resolve(serverDirectory, "../../../ai");
 
-// Production can provide AI credentials in the server environment. For local
-// development, load only the settings required by the existing AI modules.
-if (!process.env.GROQ_API_KEY) {
+// Production and server/.env settings take precedence. Load local AI settings
+// only as a fallback for developers who keep provider credentials in ai/.env.
+if (!process.env.GROQ_API_KEY || !process.env.GEMINI_API_KEY || !process.env.AI_RISK_PROVIDER || !process.env.GEMINI_MODEL) {
   try {
     const { readFileSync } = await import("node:fs");
     const dotenv = await import("dotenv");
     const aiEnvironment = dotenv.default.parse(readFileSync(path.join(aiDirectory, ".env")));
-    if (!process.env.GROQ_API_KEY && aiEnvironment.GROQ_API_KEY) process.env.GROQ_API_KEY = aiEnvironment.GROQ_API_KEY;
+    for (const key of ["GROQ_API_KEY", "GEMINI_API_KEY", "AI_RISK_PROVIDER", "GEMINI_MODEL"]) {
+      if (!process.env[key] && aiEnvironment[key]) process.env[key] = aiEnvironment[key];
+    }
   } catch {
-    // Analyzer returns a safe configuration error when analysis is requested.
+    // Analyzer returns a safe configuration error when a provider is requested.
   }
 }
 

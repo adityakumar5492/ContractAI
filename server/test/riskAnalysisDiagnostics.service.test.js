@@ -28,6 +28,14 @@ test("known failure codes map to safe actionable HTTP responses", () => {
     status: 502,
     message: "The AI analysis provider is temporarily unavailable.",
   });
+  assert.deepEqual(getRiskAnalysisHttpError({ code: "GEMINI_API_FAILED" }), {
+    status: 502,
+    message: "The AI analysis provider is temporarily unavailable.",
+  });
+  assert.deepEqual(getRiskAnalysisHttpError({ code: "RISK_RESPONSE_INVALID" }), {
+    status: 502,
+    message: "The AI provider returned an invalid analysis response.",
+  });
   assert.deepEqual(getRiskAnalysisHttpError({ code: "POLICY_INDEX_INCOMPLETE" }), {
     status: 503,
     message: "One or more active company policies need re-indexing before analysis.",

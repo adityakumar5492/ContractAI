@@ -1,6 +1,6 @@
 const { extractContractClauses } = require('./clause-extractor');
-const { createGroqClient } = require('./rag-generator');
 const { GROQ_MODEL } = require('./rag.config');
+const { getRiskProvider, getModel, requestRiskCompletion } = require('./risk-provider');
 const { pipelineError } = require('./pipeline-error');
 const { RISK_RESPONSE_SCHEMA, strictJsonResponseFormat, getSchemaRequestDiagnostics } = require('./groq-response-schemas');
 const { MAX_CHUNKS_PER_QUERY } = require('./clause.config');
@@ -152,13 +152,13 @@ function getRiskRequestDiagnostics({ model, responseFormat, messages, clauses, p
 
 function parseRiskJson(content) {
   if (typeof content !== 'string' || !content.trim()) {
-    throw new Error('Groq returned an empty risk analysis response.');
+    throw new Error('AI provider returned an empty risk analysis response.');
   }
   try {
     return JSON.parse(content);
   } catch {
-    throw pipelineError('groq_response_validation', 'GROQ_RESPONSE_INVALID',
-      'Groq returned malformed risk JSON.');
+    throw pipelineError('risk_response_validation', 'RISK_RESPONSE_INVALID',
+      'AI provider returned malformed risk JSON.');
   }
 }
 
@@ -300,47 +300,60 @@ async function analyzeContractRisks(documentId, options = {}) {
     return { documentId: normalizedDocumentId, findings: [] };
   }
 
-  let groq;
+  let provider;
+  let model;
   try {
-    groq = createGroqClient();
+    provider = getRiskProvider();
+    model = getModel(provider, process.env, GROQ_MODEL);
   } catch (error) {
-    throw pipelineError('groq_api', 'GROQ_CONFIGURATION_FAILED',
-      'Groq could not be initialized for risk analysis.', error);
+    throw pipelineError('risk_provider_configuration', 'RISK_PROVIDER_CONFIGURATION_FAILED',
+      'The configured AI risk provider could not be initialized.', error);
   }
 
-  let completion;
   const responseFormat = strictJsonResponseFormat('contract_risk_findings', RISK_RESPONSE_SCHEMA);
   const policyChunks = extraction.policyChunks || [];
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT },
     { role: 'user', content: buildUserPrompt(normalizedDocumentId, clauses, policyChunks) },
   ];
+  let content;
   try {
-    completion = await groq.chat.completions.create({
-      model: GROQ_MODEL,
+    content = await requestRiskCompletion({
+      provider,
+      model,
       messages,
-      response_format: responseFormat,
-      temperature: 0,
-      max_completion_tokens: MAX_COMPLETION_TOKENS,
-    });
-  } catch (error) {
-    const failure = pipelineError('groq_api', 'GROQ_API_FAILED',
-      'Groq risk analysis request failed.', error);
-    failure.requestDiagnostics = getRiskRequestDiagnostics({
-      model: GROQ_MODEL, responseFormat, messages, clauses, policyChunks,
+      schema: RISK_RESPONSE_SCHEMA,
       maxCompletionTokens: MAX_COMPLETION_TOKENS,
     });
+  } catch (error) {
+    const stage = provider === 'gemini' ? 'gemini_api' : 'groq_api';
+    const failure = pipelineError(stage, `${provider.toUpperCase()}_API_FAILED`,
+      'AI risk analysis request failed.', error);
+    failure.requestDiagnostics = provider === 'groq'
+      ? getRiskRequestDiagnostics({ model, responseFormat, messages, clauses, policyChunks,
+        maxCompletionTokens: MAX_COMPLETION_TOKENS })
+      : {
+        provider,
+        model,
+        responseMimeType: 'application/json',
+        schemaName: 'contract_risk_findings',
+        strict: true,
+        inputCharacters: messages.reduce((total, message) => total + message.content.length, 0),
+        clauseCount: clauses.length,
+        policyChunkCount: policyChunks.length,
+        maxCompletionTokens: MAX_COMPLETION_TOKENS,
+      };
     throw failure;
   }
 
-  const parsed = parseRiskJson(completion.choices?.[0]?.message?.content);
+  const parsed = parseRiskJson(content);
   let findings;
   try {
     findings = validateRiskFindings(parsed, clauses,
       [...new Set((extraction.policyChunks || []).map((item) => item.documentId))]);
   } catch (error) {
-    throw pipelineError('groq_response_validation', 'GROQ_RESPONSE_INVALID',
-      'Groq returned invalid risk findings.', error);
+    throw pipelineError(`${provider}_response_validation`, 'RISK_RESPONSE_INVALID',
+      'AI provider returned invalid risk findings.', error);
   }
   return {
     documentId: normalizedDocumentId,
