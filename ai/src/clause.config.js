@@ -48,7 +48,9 @@ const DEFAULT_CHUNKS_PER_QUERY = 4;
 const MAX_CHUNKS_PER_QUERY = 8;
 const MAX_UNIQUE_CHUNKS = 48;
 const MAX_CONTEXT_CHARACTERS = 24_000;
-const MAX_COMPLETION_TOKENS = 3_000;
+// GPT-OSS completion budgets include reasoning tokens. A realistic 24k-character
+// clause prompt used over 4k completion tokens, so leave room for JSON output.
+const MAX_COMPLETION_TOKENS = 6_000;
 const MAX_DOCUMENT_ID_LENGTH = 255;
 const MAX_CLAUSES = 48;
 

@@ -31,9 +31,11 @@ export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
   const providerError = root?.error && typeof root.error === "object" ? root.error : root;
   const providerCode = providerError?.code || root?.code || null;
   const requestDiagnostics = chain.map((item) => item?.requestDiagnostics).find(Boolean) || null;
-  const hasFailedGeneration = Boolean(
+  const failedGenerationFieldPresent = Boolean(
     providerError && Object.prototype.hasOwnProperty.call(providerError, "failed_generation"),
   );
+  const failedGenerationCharacters = typeof providerError?.failed_generation === "string"
+    ? providerError.failed_generation.length : null;
   const isGroqJsonValidationFailure = providerCode === "json_validate_failed";
   const stagePath = [...new Set([
     ...(Array.isArray(error?.stagePath) ? error.stagePath : []),
@@ -47,7 +49,9 @@ export const logRiskAnalysisFailure = ({ error, stage, contractId }) => {
     stagePath,
     code: error?.code || root?.code || "UNCLASSIFIED_FAILURE",
     providerCode,
-    failedGenerationPresent: hasFailedGeneration,
+    failedGenerationFieldPresent,
+    failedGenerationPresent: failedGenerationCharacters !== null && failedGenerationCharacters > 0,
+    failedGenerationCharacters,
     requestDiagnostics,
     responseMetadata: {
       status: root?.status ?? null,
